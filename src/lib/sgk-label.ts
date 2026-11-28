@@ -1,10 +1,11 @@
 /**
- * SGK carton labels, printed when an order is queued for SGK. One 102 × 152 mm (4 × 6 inch) label per carton, the same
- * roll as the APC and DX labels: SGK order number, customer, delivery address and the carton count (1/3, 2/3, 3/3).
+ * SGK carton labels, printed when an order is queued for SGK. One 102 × 76 mm label per carton, on the medium printer:
+ * SGK order number, customer, delivery address and the carton count (1/3, 2/3, 3/3).
+ * The ^FXRoute MED comment tells the Mac print terminal to send it to the medium printer.
  */
 
 const WIDTH = 812;
-const HEIGHT = 1218;
+const HEIGHT = 608;
 
 export interface SgkLabelInput {
   /** 000161OV */
@@ -83,6 +84,7 @@ export function sgkCartonLabel(input: SgkLabelInput, index: number): string {
   const carton = input.cartons[index] || { title: '' };
   const cmds: string[] = [
     '^XA',
+    '^FXRoute MED',
     '^CI27',
     '^PON',
     '^MMT',
@@ -91,32 +93,31 @@ export function sgkCartonLabel(input: SgkLabelInput, index: number): string {
     '^LH0,0',
     '^PR2',
     // Header band
-    '^FO20,20^GB772,110,110^FS',
-    '^FO40,36^A0N,70,70^FR^FDSGK^FS',
-    `^FO330,44^A0N,52,52^FR^FDORDER ${zpl(input.shopNumber ? `#${input.shopNumber}` : '')}^FS`,
-    // Order number as text and as a barcode
-    `^FO30,160^A0N,110,110^FD${zpl(input.orderNo)}^FS`,
-    `^FO30,290^BY3,3,90^BCN,90,N,N,N^FD${zpl(input.orderNo)}^FS`,
-    // Carton count, as large as the label allows
-    `^FO30,410^A0N,200,200^FD${index + 1}/${total}^FS`,
-    '^FO20,625^GB772,4,4^FS',
+    '^FO20,14^GB772,76,76^FS',
+    '^FO40,22^A0N,56,56^FR^FDSGK^FS',
+    `^FO330,28^A0N,44,44^FR^FDORDER ${zpl(input.shopNumber ? `#${input.shopNumber}` : '')}^FS`,
+    // Order number as text and as a barcode, carton count to the right
+    `^FO30,106^A0N,80,80^FD${zpl(input.orderNo)}^FS`,
+    `^FO30,196^BY3,3,70^BCN,70,N,N,N^FD${zpl(input.orderNo)}^FS`,
+    `^FO470,${total >= 10 ? 120 : 100}^A0N,${total >= 10 ? 100 : 150},${total >= 10 ? 100 : 150}^FD${index + 1}/${total}^FS`,
+    '^FO20,290^GB772,4,4^FS',
   ];
-  let y = 645;
-  cmds.push(`^FO30,${y}^A0N,60,60^FD${clip(input.name, 30)}^FS`);
-  y += 68;
-  for (const line of input.lines.slice(0, 4)) {
-    cmds.push(`^FO30,${y}^A0N,46,46^FD${clip(line, 40)}^FS`);
-    y += 52;
+  let y = 302;
+  cmds.push(`^FO30,${y}^A0N,46,46^FD${clip(input.name, 30)}^FS`);
+  y += 50;
+  for (const line of input.lines.slice(0, 3)) {
+    cmds.push(`^FO30,${y}^A0N,34,34^FD${clip(line, 44)}^FS`);
+    y += 38;
   }
-  cmds.push(`^FO30,${y + 6}^A0N,80,80^FD${clip(input.postcode, 10)}^FS`);
+  cmds.push(`^FO30,${y + 4}^A0N,62,62^FD${clip(input.postcode, 10)}^FS`);
+  if (input.driverNotes) cmds.push(`^FO340,${y + 12}^A0N,28,28^FDNOTE: ${clip(input.driverNotes, 26)}^FS`);
   const what = [carton.sku, carton.title].filter(Boolean).join('  ');
   if (what || carton.pack) {
-    cmds.push('^FO20,1040^GB772,3,3^FS');
-    if (what) cmds.push(`^FO30,1052^A0N,34,34^FD${clip(what, 54)}^FS`);
+    cmds.push('^FO20,540^GB772,3,3^FS');
+    if (what) cmds.push(`^FO30,548^A0N,24,24^FD${clip(what, 62)}^FS`);
     // The box or sleeve this carton goes in, bold, so the packer can check it at a glance
-    if (carton.pack) cmds.push(`^FO30,1094^A0N,44,44^FDPACK: ${clip(carton.pack, 36)}^FS`);
+    if (carton.pack) cmds.push(`^FO30,574^A0N,30,30^FDPACK: ${clip(carton.pack, 40)}^FS`);
   }
-  if (input.driverNotes) cmds.push(`^FO30,1152^A0N,32,32^FDNOTE: ${clip(input.driverNotes, 48)}^FS`);
   cmds.push('^XZ');
   return `${cmds.join('\n')}\n`;
 }

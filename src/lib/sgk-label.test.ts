@@ -42,3 +42,14 @@ test('the label names the packaging on the shelf: the box, or the sleeve and tra
   assert.equal(packagingText(packToUse([box, { ...sleeve, items: [{ code: 'SLV-5', item_type: 'sleeve', stock_on_hand: 0 }] }])), 'Box BOX-22')
   assert.equal(packToUse([]), null)
 })
+
+test('the label is 102 × 76 mm, tagged for the medium printer, and nothing is drawn past the bottom', () => {
+  const [label] = sgkCartonLabels({
+    orderNo: '000161OV', shopNumber: '161', name: 'Sam Jones', lines: ['1 High Street', 'Bath', 'Somerset', 'extra'], postcode: 'BA1 1AA', driverNotes: 'Leave in safe space',
+    cartons: [{ title: 'Drawer', sku: 'H296NL-bc6', pack: 'Sleeve SL-29 + Tray TR-29' }],
+  })
+  assert.ok(label.includes('^PW812') && label.includes('^LL608'))
+  assert.ok(/\^FXRoute MED/.test(label))
+  const bottoms = [...label.matchAll(/\^FO\d+,(\d+)\^A0N,(\d+),/g)].map((m) => Number(m[1]) + Number(m[2]))
+  assert.ok(Math.max(...bottoms) <= 608, `text runs to ${Math.max(...bottoms)}`)
+})
