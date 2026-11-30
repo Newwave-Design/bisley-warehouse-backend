@@ -33,6 +33,11 @@ npm run dev                   # http://localhost:3001
 | `UPS_ACCOUNT_NUMBER` | ⚠️ | UPS shipper account number |
 | `UPS_ENVIRONMENT` | ⚠️ | `test` or `production` |
 | `UPS_SHIP_API_VERSION` | ⚠️ | UPS ship endpoint version, default `v2403` |
+| `RESEND_API_KEY` | ⚠️ | Resend key, the same account the shop sends from. Needed to email the SGK list |
+| `SGK_EMAIL_FROM` | ⚠️ | Sender for the SGK email, e.g. `Bisley Shop <orders@…>`, on a domain verified in Resend. Falls back to `RESEND_FROM_CONTACT`, then `RESEND_FROM_MARKETING` |
+| `SGK_EMAIL_TO` | — | Overrides `operations@sgkdistribution.co.uk`. Staging refuses to email SGK unless this is set |
+| `SGK_EMAIL_CC` | — | Comma-separated copies of every SGK email |
+| `SGK_EMAIL_REPLY_TO` | — | Reply-to for the SGK email |
 | `PORT` | — | Server port (Railway sets this; defaults to 3001) |
 | `NODE_ENV` | — | `production` enables strict JWT and Genero auto-poll |
 
