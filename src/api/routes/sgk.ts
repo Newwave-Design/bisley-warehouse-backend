@@ -16,7 +16,7 @@ import { packagingText, packToUse, sgkCartonLabels, type CartonPackaging, type P
 import { attachPackaging } from '../../lib/pick-list-packaging.js';
 import { SGK_COLUMNS, sgkCsv, sgkDriverNotes, sgkItems, sgkRows, shopOrderNumber, sgkOrderNo, type SgkPiece, type SgkRow } from '../../lib/sgk.js';
 import { ensureDeliveryServiceColumns } from '../../lib/delivery-services.js';
-import { SgkMailError, batchFileName, emailCsvToSgk, listDays, longDay, mailText, nextBatchNo, resend, saveBatch, savedFile } from '../../lib/sgk-mail.js';
+import { SgkMailError, batchFileName, csvWeight, emailCsvToSgk, listDays, longDay, mailText, nextBatchNo, nextWorkingDay, resend, saveBatch, savedFile, sendCollectionForBatch } from '../../lib/sgk-mail.js';
 
 const router = express.Router();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -382,7 +382,8 @@ router.post('/mark-sent', authMiddleware, async (req: AuthRequest, res: Response
 });
 
 /**
- * POST /api/sgk/email: { pickListIds? }. Emails the queued orders (the chosen ones, or the whole queue) to SGK as a CSV,
+ * POST /api/sgk/email: { pickListIds? }. Emails the queued orders (the chosen ones, or the whole queue) to SGK operations as a
+ * CSV and a collection request to SGK collections (4pm the next working day, tail lift, the CSV's total weight),
  * saves the list as it was sent under today's date, and marks the orders sent. A second send on the same day is another
  * list on that day. If the email does not go, nothing is saved and nothing is marked sent.
  */
@@ -398,13 +399,17 @@ router.post('/email', authMiddleware, async (req: AuthRequest, res: Response) =>
     const csv = sgkCsv(exportRows(consignments));
     const orders = consignments.length;
     const subject = `Bisley orders for SGK, ${longDay(date)}${batchNo > 1 ? ` (list ${batchNo}, added to the day)` : ''}`;
+    // Collection is 4pm the next working day. The weight is what the CSV says, line by line.
+    const collectionOn = nextWorkingDay(date);
+    const weight = csvWeight(csv);
     const sent = await emailCsvToSgk({ subject, text: mailText({ date, orders, kind: batchNo > 1 ? 'more' : 'first' }), filename: batchFileName(date, batchNo), csv });
     const by = actorName(req.user);
     const sentIds = consignments.map((consignment) => consignment.pickListId);
     // The email is out, so the list is saved before anything else can fail.
-    await saveBatch({ date, batchNo, csv, orders, pickListIds: sentIds, recipient: sent.to, subject, by, providerId: sent.id });
+    const sendId = await saveBatch({ date, batchNo, csv, orders, pickListIds: sentIds, recipient: sent.to, subject, by, providerId: sent.id, collectionOn, kg: weight.kg, unweighed: weight.unweighed });
+    const collection = await sendCollectionForBatch({ sendId, date, by, request: { date, orders, kg: weight.kg, unweighed: weight.unweighed, collectionOn, kind: batchNo > 1 ? 'more' : 'new' } });
     const done = await markQueuedSent(sentIds, date);
-    res.json({ sent: done.length, orders, date, batchNo, to: sent.to });
+    res.json({ sent: done.length, orders, date, batchNo, to: sent.to, collectionsTo: collection.ok ? collection.to : null, collectionError: collection.ok ? null : collection.error, collectionOn, weightKg: weight.kg });
     await finishSent(done, by, String(req.user?.id || ''));
   } catch (error) {
     if (error instanceof SgkMailError) return res.status(error.status).json({ error: error.message });
