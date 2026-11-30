@@ -23,3 +23,10 @@ test('the history line names what changed and ignores what did not', () => {
   assert.equal(line, 'Delivery address corrected: address 1 "147a J=Knollys Road" to "147a Knollys Road"')
   assert.equal(describeAddressChange({ city: 'London' }, { city: 'London' }), 'Delivery address confirmed, nothing changed')
 })
+
+test('cleanEmail lower cases a good email and refuses a bad one', async () => {
+  const { cleanEmail } = await import('./delivery-address.js');
+  assert.equal(cleanEmail(' Jane@Example.COM '), 'jane@example.com');
+  assert.equal(cleanEmail('jane example.com'), null);
+  assert.equal(cleanEmail(''), null);
+});

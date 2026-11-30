@@ -41,6 +41,12 @@ export function cleanAddressPatch(input: unknown): AddressPatch {
   return patch;
 }
 
+/** A customer email, lower case. Null when it is not usable. */
+export function cleanEmail(value: unknown): string | null {
+  const email = String(value ?? '').trim().toLowerCase();
+  return email.length <= 255 && /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]{2,}$/.test(email) ? email : null;
+}
+
 /** The changed fields as a short line for the order history. */
 export function describeAddressChange(before: Record<string, unknown> | null, patch: AddressPatch): string {
   const parts: string[] = [];
