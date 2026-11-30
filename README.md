@@ -35,7 +35,8 @@ npm run dev                   # http://localhost:3001
 | `UPS_SHIP_API_VERSION` | ⚠️ | UPS ship endpoint version, default `v2403` |
 | `RESEND_API_KEY` | ⚠️ | Resend key, the same account the shop sends from. Needed to email the SGK list |
 | `SGK_EMAIL_FROM` | ⚠️ | Sender for the SGK email, e.g. `Bisley Shop <orders@…>`, on a domain verified in Resend. Falls back to `RESEND_FROM_CONTACT`, then `RESEND_FROM_MARKETING` |
-| `SGK_EMAIL_TO` | — | Overrides `collections@sgkdistribution.co.uk`. Staging refuses to email SGK unless this is set |
+| `SGK_EMAIL_TO` | — | Where the order CSV goes. Default `operations@sgkdistribution.co.uk`. Staging refuses to email SGK unless this is set |
+| `SGK_COLLECTIONS_EMAIL_TO` | — | Where the collection request goes (address, orders, 4pm next working day, weight, tail lift). Default `collections@sgkdistribution.co.uk`. Same staging rule |
 | `SGK_EMAIL_CC` | — | Comma-separated copies of every SGK email |
 | `SGK_EMAIL_REPLY_TO` | — | Reply-to for the SGK email |
 | `PORT` | — | Server port (Railway sets this; defaults to 3001) |
