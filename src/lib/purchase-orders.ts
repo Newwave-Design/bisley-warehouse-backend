@@ -44,6 +44,8 @@ export function approvalDecision(input: {
   creatorId: string | null | undefined;
   allowSelf?: boolean;
 }): { ok: true } | { ok: false; reason: string } {
+  // The shared internal token (the customer desk and its bot) is a synthetic user, never a person: an admin has to sign in.
+  if (!input.approverId || String(input.approverId) === '1') return { ok: false, reason: 'An admin has to sign in to the warehouse to approve a purchase order' };
   if (!input.hasPermission) return { ok: false, reason: 'Only a PO approver can approve a purchase order' };
   if (!input.allowSelf && input.creatorId && input.approverId && String(input.creatorId) === String(input.approverId)) {
     return { ok: false, reason: 'You created this purchase order, so another approver has to approve it' };

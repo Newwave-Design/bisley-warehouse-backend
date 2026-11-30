@@ -2,13 +2,14 @@
  * Bisley orders: the record of every weekly reorder workbook sent to Bisley (see lib/bisley-orders.ts).
  *
  * GET    /api/bisley-orders                 sheets, stock on order with estimated arrival, weekly timeline, bonded balance
- * POST   /api/bisley-orders/upload          the workbook as the body (xlsx); headers X-Sent-At (ISO), X-File-Name, X-Sent-To, X-Ref
+ * POST   /api/bisley-orders/upload          the workbook as the body (xlsx); headers X-Sent-At (ISO), X-File-Name, X-Sent-To, X-Ref, X-Po-Number (an approved purchase order: it is marked sent)
  * POST   /api/bisley-orders/sheets          { ref, sent_at, cut_off?, sent_to?, bisley_ref?, booked_for?, note?, lines: [{ kind, sku, quantity, unit_cost_gbp?, line_cost_gbp?, note? }] }
  * PATCH  /api/bisley-orders/sheets/:id      { bisley_ref?, booked_for?, delivered_at?, note? }  (null clears)
  * DELETE /api/bisley-orders/sheets/:id      removes a sheet recorded by mistake
  */
 import express, { Response } from 'express';
 import { query } from '../../db/index.js';
+import { claimPoForWorkbook } from '../../lib/po-workbook.js';
 import { authMiddleware, requirePermission, AuthRequest } from '../../middleware/auth.js';
 import { bisleyOrdersOverview, ensureBisleyOrders, parseWorkbook, saveSheet, type SheetLine } from '../../lib/bisley-orders.js';
 
@@ -87,6 +88,11 @@ router.post('/upload', express.raw({ type: () => true, limit: '10mb' }), async (
     }
     if (!parsed.lines.length) return res.status(400).json({ error: 'No order or bonded lines found. The sheets need a SKU column and a Reorder qty or Qty sold column.' });
     const ref = header(req, 'x-ref') || (await existingRefNear(sent)) || refFor(sent, parsed.cut_off);
+    const poNumber = header(req, 'x-po-number');
+    if (poNumber) {
+      const claim = await claimPoForWorkbook(poNumber, ref, actor(req), { dryRun: true });
+      if (!claim.ok) return res.status(claim.status).json({ error: claim.error });
+    }
     const saved = await saveSheet({
       ref,
       sent_at: sent,
@@ -94,9 +100,11 @@ router.post('/upload', express.raw({ type: () => true, limit: '10mb' }), async (
       sent_to: header(req, 'x-sent-to'),
       file_name: header(req, 'x-file-name'),
       source: 'upload',
+      po_number: poNumber ? poNumber.toUpperCase() : null,
       lines: parsed.lines,
     }, actor(req));
-    res.json({ ...saved, ref, sheets: parsed.sheets });
+    if (poNumber) await claimPoForWorkbook(poNumber, ref, actor(req));
+    res.json({ ...saved, ref, po_number: poNumber ? poNumber.toUpperCase() : null, sheets: parsed.sheets });
   } catch (err) {
     console.error('[bisley-orders] upload failed:', err instanceof Error ? err.message : err);
     res.status(500).json({ error: 'Could not save the workbook' });
@@ -113,6 +121,11 @@ router.post('/sheets', async (req: AuthRequest, res: Response) => {
     if (booked && !DATE.test(booked)) return res.status(400).json({ error: 'booked_for must be YYYY-MM-DD' });
     const cutOff = req.body?.cut_off ? String(req.body.cut_off).slice(0, 200) : null;
     const ref = String(req.body?.ref || '').trim().slice(0, 200) || (await existingRefNear(sent)) || refFor(sent, cutOff);
+    const poNumber = req.body?.po_number ? String(req.body.po_number).trim() : null;
+    if (poNumber) {
+      const claim = await claimPoForWorkbook(poNumber, ref, actor(req), { dryRun: true });
+      if (!claim.ok) return res.status(claim.status).json({ error: claim.error });
+    }
     const saved = await saveSheet({
       ref,
       sent_at: sent,
@@ -122,9 +135,11 @@ router.post('/sheets', async (req: AuthRequest, res: Response) => {
       booked_for: booked,
       source: req.body?.source ? String(req.body.source).slice(0, 40) : 'manual',
       note: req.body?.note ? String(req.body.note).slice(0, 2000) : null,
+      po_number: poNumber ? poNumber.toUpperCase() : null,
       lines,
     }, actor(req));
-    res.json({ ...saved, ref });
+    if (poNumber) await claimPoForWorkbook(poNumber, ref, actor(req));
+    res.json({ ...saved, ref, po_number: poNumber ? poNumber.toUpperCase() : null });
   } catch (err) {
     console.error('[bisley-orders] save failed:', err instanceof Error ? err.message : err);
     res.status(500).json({ error: 'Could not save the sheet' });

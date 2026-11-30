@@ -22,6 +22,9 @@ async function who(req: AuthRequest): Promise<{ id: string | undefined; name: st
     const r = await query(`SELECT name FROM warehouse_users WHERE id = $1`, [id]);
     if (r.rows[0]?.name) return { id, name: r.rows[0].name };
   }
+  // The desk and its bot share one internal token, so they say who asked: shown as "Name (via the desk)".
+  const by = String(req.body?.requested_by || '').trim().slice(0, 80);
+  if (id === '1' && by) return { id, name: `${by} (via the desk)` };
   return { id, name: req.user?.email || 'unknown' };
 }
 
@@ -285,7 +288,7 @@ router.post('/:id/approve', async (req: AuthRequest, res: Response) => {
 /** An approver sends it back to the creator to change. */
 router.post('/:id/reject', async (req: AuthRequest, res: Response) => {
   try {
-    if (!(await getEffectivePermission(req.user?.id, 'approve_purchase_orders'))) return res.status(403).json({ error: 'Only a PO approver can send a purchase order back' });
+    if (!req.user?.id || req.user.id === '1' || !(await getEffectivePermission(req.user.id, 'approve_purchase_orders'))) return res.status(403).json({ error: 'Only a signed-in PO approver can send a purchase order back' });
     const reason = String(req.body?.reason || '').trim();
     const done = await move(req, res, 'DRAFT', 'submitted_at = NULL', `Sent back to draft${reason ? `: ${reason}` : ''}`);
     if (done) res.json({ purchase_order: await loadPo({ query }, req.params.id) });
