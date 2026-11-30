@@ -166,13 +166,13 @@ export async function saveBatch(input: { date: string; batchNo: number; csv: str
   return id;
 }
 
-export type SgkDay = { date: string; orders: number; batches: { id: string; batchNo: number; orders: number; sentAt: string; sentBy: string | null; recipient: string; resendCount: number; lastResentAt: string | null }[] };
+export type SgkDay = { date: string; orders: number; batches: { id: string; pickListIds: string[]; batchNo: number; orders: number; sentAt: string; sentBy: string | null; recipient: string; resendCount: number; lastResentAt: string | null }[] };
 
 /** Every day that has been sent, newest first, with its batches. The CSV itself stays out of the list. */
 export async function listDays(): Promise<SgkDay[]> {
   await ensureSgkSendTables();
   const found = await query(
-    `SELECT id, list_date, batch_no, order_count, recipient, sent_by, sent_at, resend_count, last_resent_at FROM sgk_sends ORDER BY list_date DESC, batch_no ASC LIMIT 800`,
+    `SELECT id, list_date, batch_no, order_count, pick_list_ids, recipient, sent_by, sent_at, resend_count, last_resent_at FROM sgk_sends ORDER BY list_date DESC, batch_no ASC LIMIT 800`,
   );
   const days = new Map<string, SgkDay>();
   for (const row of found.rows as any[]) {
@@ -180,7 +180,7 @@ export async function listDays(): Promise<SgkDay[]> {
     const day = days.get(date) || { date, orders: 0, batches: [] };
     day.orders += Number(row.order_count);
     day.batches.push({
-      id: String(row.id), batchNo: Number(row.batch_no), orders: Number(row.order_count), sentAt: new Date(row.sent_at).toISOString(),
+      id: String(row.id), pickListIds: ((row.pick_list_ids || []) as unknown[]).map(String), batchNo: Number(row.batch_no), orders: Number(row.order_count), sentAt: new Date(row.sent_at).toISOString(),
       sentBy: row.sent_by || null, recipient: row.recipient, resendCount: Number(row.resend_count), lastResentAt: row.last_resent_at ? new Date(row.last_resent_at).toISOString() : null,
     });
     days.set(date, day);
