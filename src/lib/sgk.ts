@@ -11,7 +11,7 @@
  */
 
 export const SGK_RETAILER = 'OVARA000000000001';
-export const SGK_EMAIL = 'operations@sgkdistribution.co.uk';
+export const SGK_EMAIL = 'collections@sgkdistribution.co.uk';
 
 export const SGK_COLUMNS = [
   'Order_No', 'Cust_Ord_No', 'Order_Date', 'Retailer', 'Order_Type', 'Del_Name',

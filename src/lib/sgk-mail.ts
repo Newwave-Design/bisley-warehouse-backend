@@ -7,7 +7,7 @@
  */
 import { query } from '../db/index.js';
 
-export const SGK_TO = 'operations@sgkdistribution.co.uk';
+export const SGK_TO = 'collections@sgkdistribution.co.uk';
 
 export class SgkMailError extends Error {
   constructor(public status: number, message: string) {
