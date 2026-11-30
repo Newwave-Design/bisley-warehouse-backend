@@ -5,6 +5,9 @@ import { query } from './index.js';
  * Separate from supplier_orders, which is the New Wave / Genero replenishment request.
  */
 export async function ensurePurchaseOrders() {
+  // The supplier's official name and address, printed on the PO. Optional: the PDF falls back to name and email.
+  await query(`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS legal_name TEXT`);
+  await query(`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS address TEXT`);
   await query(`CREATE SEQUENCE IF NOT EXISTS purchase_order_number_seq START 1001`);
   await query(`
     CREATE TABLE IF NOT EXISTS purchase_orders (
