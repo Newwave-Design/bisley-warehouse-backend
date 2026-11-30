@@ -38,7 +38,7 @@ import { addDeskPhoto, addReturnRequestImage, cancelReturnRequests, deleteReturn
 import { isWorkingIsoDay } from '../../lib/working-days.js';
 import { loadHoldups } from '../../lib/order-holdup.js';
 import { loadCarrierStatus, loadReturnCollections } from '../../lib/carrier-status.js';
-import { AddressError, cleanAddressPatch, describeAddressChange } from '../../lib/delivery-address.js';
+import { AddressError, cleanAddressPatch, cleanEmail, describeAddressChange } from '../../lib/delivery-address.js';
 import { forceAdd, forcePlan, ForceAddError, undoForceAdd, undoForcePlan } from '../../lib/force-add.js';
 import { issueRefund, listRefunds, refundPosition, RefundError, REFUND_REASONS } from '../../lib/refunds.js';
 import { ensureDeliveryServiceColumns, setRoomOfChoice, setWhiteGlove } from '../../lib/delivery-services.js';
@@ -586,10 +586,13 @@ router.post('/:pickListId/refund', authMiddleware, async (req: AuthRequest, res:
  */
 router.patch('/:pickListId/shipping-address', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
-    const { acknowledge_booking, ...fields } = (req.body || {}) as Record<string, unknown>;
-    const patch = cleanAddressPatch(fields);
+    const { acknowledge_booking, email: rawEmail, ...fields } = (req.body || {}) as Record<string, unknown>;
+    const email = rawEmail == null ? null : cleanEmail(rawEmail);
+    if (rawEmail != null && !email) return res.status(400).json({ error: 'That does not look like an email address' });
+    // An email-only change has no address fields; cleanAddressPatch refuses an empty patch.
+    const patch = email && !Object.keys(fields).length ? {} : cleanAddressPatch(fields);
     const found = await query(
-      `SELECT id, status, is_archived, is_return, shipping_address, customer_name FROM pick_lists WHERE id = $1`,
+      `SELECT id, status, is_archived, is_return, shipping_address, customer_name, customer_email FROM pick_lists WHERE id = $1`,
       [req.params.pickListId]
     );
     const list = found.rows[0];
@@ -616,19 +619,24 @@ router.patch('/:pickListId/shipping-address', authMiddleware, async (req: AuthRe
       `UPDATE pick_lists
           SET shipping_address = COALESCE(shipping_address, '{}'::jsonb) || $2::jsonb,
               customer_name = COALESCE($3, customer_name),
+              customer_email = COALESCE($4, customer_email),
               updated_at = NOW()
         WHERE id = $1 AND status NOT IN ('DISPATCHED', 'CANCELLED') AND NOT is_archived
-        RETURNING id, shipping_address, customer_name`,
-      [list.id, JSON.stringify(patch), name]
+        RETURNING id, shipping_address, customer_name, customer_email`,
+      [list.id, JSON.stringify(patch), name, email]
     );
     if (!saved.rows[0]) return res.status(409).json({ error: 'The order changed while this was being saved. Try again.' });
+    const summary = [
+      Object.keys(patch).length ? describeAddressChange(before, patch) : '',
+      email && email !== String(list.customer_email || '').toLowerCase() ? `Customer email "${list.customer_email || ''}" to "${email}"` : '',
+    ].filter(Boolean).join('. ') || 'Delivery address confirmed, nothing changed';
     await recordPickListEvents({
       ids: [list.id],
       actor: String(req.headers['x-actor'] || '').trim().slice(0, 120) || actorName(req.user),
       action: 'address',
-      summary: describeAddressChange(before, patch),
+      summary: summary,
     });
-    return res.json({ pickList: saved.rows[0], changed: describeAddressChange(before, patch) });
+    return res.json({ pickList: saved.rows[0], changed: summary });
   } catch (error) {
     if (error instanceof AddressError) return res.status(error.status).json({ error: error.message });
     console.error('Address correction failed', error);
