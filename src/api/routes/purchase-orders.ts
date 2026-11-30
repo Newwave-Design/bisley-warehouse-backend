@@ -29,6 +29,11 @@ async function who(req: AuthRequest): Promise<{ id: string | undefined; name: st
   return { id, name: req.user?.email || 'unknown' };
 }
 
+function cleanText(value: unknown, max: number): string | null {
+  const text = String(value ?? '').trim().slice(0, max);
+  return text || null;
+}
+
 async function event(db: Db, poId: string, actor: string, action: string, summary: string) {
   await db.query(
     `INSERT INTO purchase_order_events (purchase_order_id, actor, action, summary) VALUES ($1,$2,$3,$4)`,
@@ -38,7 +43,7 @@ async function event(db: Db, poId: string, actor: string, action: string, summar
 
 async function loadPo(db: Db, id: string) {
   const po = await db.query(
-    `SELECT p.*, s.name AS supplier_name, s.email AS supplier_email
+    `SELECT p.*, s.name AS supplier_name, s.email AS supplier_email, s.legal_name AS supplier_legal_name, s.address AS supplier_address
        FROM purchase_orders p JOIN suppliers s ON s.id = p.supplier_id WHERE p.id = $1`,
     [id],
   );
@@ -105,7 +110,7 @@ router.get('/', async (req: AuthRequest, res: Response) => {
 /** Suppliers to choose from. Open to any staff, since anyone can raise a PO. */
 router.get('/suppliers', async (_req: AuthRequest, res: Response) => {
   try {
-    const r = await query(`SELECT id, name, email FROM suppliers ORDER BY LOWER(COALESCE(name, email))`);
+    const r = await query(`SELECT id, name, email, legal_name, address FROM suppliers ORDER BY LOWER(COALESCE(name, email))`);
     res.json({ suppliers: r.rows });
   } catch (e) { res.status(500).json({ error: e instanceof Error ? e.message : 'Failed to load suppliers' }); }
 });
@@ -117,11 +122,40 @@ router.post('/suppliers', async (req: AuthRequest, res: Response) => {
     const email = String(req.body?.email || '').trim();
     if (!name) return res.status(400).json({ error: 'Enter the supplier name' });
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Enter a valid supplier email' });
-    const existing = await query(`SELECT id, name, email FROM suppliers WHERE LOWER(email) = LOWER($1)`, [email]);
+    const existing = await query(`SELECT id, name, email, legal_name, address FROM suppliers WHERE LOWER(email) = LOWER($1)`, [email]);
     if (existing.rows[0]) return res.json({ supplier: existing.rows[0], existed: true });
-    const made = await query(`INSERT INTO suppliers (name, email) VALUES ($1,$2) RETURNING id, name, email`, [name, email]);
+    const made = await query(
+      `INSERT INTO suppliers (name, email, legal_name, address) VALUES ($1,$2,$3,$4) RETURNING id, name, email, legal_name, address`,
+      [name, email, cleanText(req.body?.legal_name, 200), cleanText(req.body?.address, 500)],
+    );
     res.status(201).json({ supplier: made.rows[0], existed: false });
   } catch (e) { res.status(500).json({ error: e instanceof Error ? e.message : 'Failed to add supplier' }); }
+});
+
+/** Change a supplier: the name we call them, the email, and the official name and address printed on the PO. Send only what changes; an empty string clears. */
+router.patch('/suppliers/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    const body = req.body || {};
+    if (body.email !== undefined && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(body.email).trim())) return res.status(400).json({ error: 'Enter a valid supplier email' });
+    if (body.name !== undefined && !String(body.name).trim()) return res.status(400).json({ error: 'Enter the supplier name' });
+    const r = await query(
+      `UPDATE suppliers SET
+          name = CASE WHEN $2::boolean THEN $3 ELSE name END,
+          email = CASE WHEN $4::boolean THEN $5 ELSE email END,
+          legal_name = CASE WHEN $6::boolean THEN $7 ELSE legal_name END,
+          address = CASE WHEN $8::boolean THEN $9 ELSE address END,
+          updated_at = NOW()
+        WHERE id = $1 RETURNING id, name, email, legal_name, address`,
+      [req.params.id,
+       body.name !== undefined, body.name !== undefined ? String(body.name).trim() : null,
+       body.email !== undefined, body.email !== undefined ? String(body.email).trim() : null,
+       body.legal_name !== undefined, cleanText(body.legal_name, 200),
+       body.address !== undefined, cleanText(body.address, 500)],
+    ).catch((e) => { if (/unique|duplicate/i.test(String(e?.message))) return { rows: [] as any[], dup: true }; throw e; });
+    if ((r as any).dup) return res.status(409).json({ error: 'Another supplier already has that email' });
+    if (!r.rows[0]) return res.status(404).json({ error: 'Supplier not found' });
+    res.json({ supplier: r.rows[0] });
+  } catch (e) { res.status(500).json({ error: e instanceof Error ? e.message : 'Failed to change supplier' }); }
 });
 
 /** Is this SKU in the catalogue? The form uses it to ask for a name when it is not. */
@@ -185,6 +219,13 @@ router.post('/', async (req: AuthRequest, res: Response) => {
     const prepared = await prepareLines(body.lines, res);
     if (!prepared) return;
     const me = await who(req);
+    // The supplier's official name and address can be entered with the PO; they are saved on the supplier.
+    if (body.supplier_legal_name !== undefined || body.supplier_address !== undefined) {
+      await query(
+        `UPDATE suppliers SET legal_name = CASE WHEN $2::boolean THEN $3 ELSE legal_name END, address = CASE WHEN $4::boolean THEN $5 ELSE address END, updated_at = NOW() WHERE id = $1`,
+        [body.supplier_id, body.supplier_legal_name !== undefined, cleanText(body.supplier_legal_name, 200), body.supplier_address !== undefined, cleanText(body.supplier_address, 500)],
+      );
+    }
     const client = await getPool().connect();
     try {
       await client.query('BEGIN');
