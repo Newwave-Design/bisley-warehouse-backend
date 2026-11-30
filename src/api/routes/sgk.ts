@@ -16,7 +16,7 @@ import { packagingText, packToUse, sgkCartonLabels, type CartonPackaging, type P
 import { attachPackaging } from '../../lib/pick-list-packaging.js';
 import { SGK_COLUMNS, sgkCsv, sgkDriverNotes, sgkItems, sgkRows, shopOrderNumber, sgkOrderNo, type SgkPiece, type SgkRow } from '../../lib/sgk.js';
 import { ensureDeliveryServiceColumns } from '../../lib/delivery-services.js';
-import { MAX_LABEL_PDF_BYTES, cleanFileName, cleanLabelUpload, deleteLabelFile, labelCountsByOrder, labelFilePdf, labelFileZpl, labelJobsForOrder, saveLabelZpl, labelFilesByDay, looksLikePdf, saveLabelFile } from '../../lib/sgk-label-files.js';
+import { MAX_LABEL_PDF_BYTES, cleanFileName, cleanLabelUpload, deleteLabelFile, labelCountsByOrder, labelFilePdf, labelFileZpl, labelJobsForDay, labelJobsForOrder, labelPagesByDay, saveLabelZpl, labelFilesByDay, looksLikePdf, saveLabelFile } from '../../lib/sgk-label-files.js';
 import { SgkMailError, batchFileName, csvWeight, emailCsvToSgk, listDays, longDay, mailText, nextBatchNo, nextWorkingDay, resend, saveBatch, savedFile, sendCollectionForBatch } from '../../lib/sgk-mail.js';
 
 const router = express.Router();
@@ -531,13 +531,13 @@ router.get('/labels/:id/zpl', authMiddleware, async (req: AuthRequest, res: Resp
 });
 
 /**
- * GET /api/sgk/order-labels: for the handheld's SGK tab. { labels: { [pickListId]: number of SGK labels ready to print } } for
- * SGK orders from the last 60 days that have a label page in a stored PDF.
+ * GET /api/sgk/order-labels: for the handheld's SGK tab. { labels: { [pickListId]: number of SGK labels ready to print }, days: { [YYYY-MM-DD]: labels
+ * ready for the whole day } } for SGK orders from the last 60 days that have a label page in a stored PDF.
  */
 router.get('/order-labels', authMiddleware, async (_req: AuthRequest, res: Response) => {
   try {
-    const counts = await labelCountsByOrder();
-    if (!counts.size) return res.json({ labels: {} });
+    const [counts, days] = await Promise.all([labelCountsByOrder(), labelPagesByDay()]);
+    if (!counts.size) return res.json({ labels: {}, days });
     const lists = await query(
       `SELECT DISTINCT cb.pick_list_id, pl.pick_list_number
          FROM collection_bookings cb JOIN pick_lists pl ON pl.id = cb.pick_list_id
@@ -549,7 +549,7 @@ router.get('/order-labels', authMiddleware, async (_req: AuthRequest, res: Respo
       const count = counts.get(sgkOrderNo(row.pick_list_number || ''));
       if (count) labels[row.pick_list_id] = count;
     }
-    return res.json({ labels });
+    return res.json({ labels, days });
   } catch (error) {
     console.error('SGK order labels failed', error instanceof Error ? error.message : 'failed');
     return res.status(500).json({ error: 'Could not look up the SGK labels' });
@@ -568,6 +568,19 @@ router.get('/order-labels/:pickListId', authMiddleware, async (req: AuthRequest,
     return jobs.length ? res.json({ orderNo, jobs }) : res.status(404).json({ error: 'SGK has not sent labels for this order yet' });
   } catch (error) {
     console.error('SGK order labels read failed', error instanceof Error ? error.message : 'failed');
+    return res.status(500).json({ error: 'Could not read the SGK labels' });
+  }
+});
+
+/** GET /api/sgk/day-labels/:date: { date, jobs } every prepared label for that day, ready to print. 404 when there are none. */
+router.get('/day-labels/:date', authMiddleware, async (req: AuthRequest, res: Response) => {
+  const date = String(req.params.date || '');
+  if (!DAY.test(date)) return res.status(400).json({ error: 'The day must be YYYY-MM-DD' });
+  try {
+    const jobs = await labelJobsForDay(date);
+    return jobs.length ? res.json({ date, jobs }) : res.status(404).json({ error: 'No SGK labels have been prepared for that day' });
+  } catch (error) {
+    console.error('SGK day labels failed', error instanceof Error ? error.message : 'failed');
     return res.status(500).json({ error: 'Could not read the SGK labels' });
   }
 });

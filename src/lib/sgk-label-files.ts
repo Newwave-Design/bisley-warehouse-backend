@@ -138,6 +138,22 @@ export async function labelCountsByOrder(): Promise<Map<string, number>> {
   return counts;
 }
 
+/** How many label pages are ready to print for each day (YYYY-MM-DD), from the prepared files. */
+export async function labelPagesByDay(): Promise<Record<string, number>> {
+  await ensureSgkLabelFiles();
+  const found = await query(`SELECT list_date, COALESCE(SUM(pages), 0)::int AS pages FROM sgk_label_files WHERE zpl IS NOT NULL GROUP BY list_date`);
+  const days: Record<string, number> = {};
+  for (const row of found.rows as { list_date: unknown; pages: number }[]) if (Number(row.pages) > 0) days[dateOf(row.list_date)] = Number(row.pages);
+  return days;
+}
+
+/** Every prepared label for a day, in the order the files were added and the pages run. */
+export async function labelJobsForDay(date: string): Promise<string[]> {
+  await ensureSgkLabelFiles();
+  const found = await query(`SELECT zpl FROM sgk_label_files WHERE list_date = $1 AND zpl IS NOT NULL ORDER BY uploaded_at ASC`, [date]);
+  return (found.rows as { zpl: string[] }[]).flatMap((row) => (Array.isArray(row.zpl) ? row.zpl : []));
+}
+
 /** The print jobs for one SGK order: its pages from the newest file that has it. Empty when there are none. */
 export async function labelJobsForOrder(orderNo: string): Promise<string[]> {
   await ensureSgkLabelFiles();
