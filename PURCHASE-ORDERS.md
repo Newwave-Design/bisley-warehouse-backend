@@ -10,7 +10,7 @@ This is separate from `supplier_orders` (the New Wave / Genero replenishment req
 2. **Submit** it: `AWAITING_APPROVAL`.
 3. **An admin approves** it in the warehouse dashboard (Purchase Orders), or sends it back to draft with a reason. Editing an approved PO puts it back to `AWAITING_APPROVAL`.
 4. **PDF**: `GET /api/purchase-orders/:id/pdf` (dashboard: Download PDF). Refused with 409 until the PO is approved.
-5. **Send** the PDF to the supplier by email, quoting the PO number.
+5. **Send** the PDF to the supplier by email, quoting the PO number. From a customer-desk thread with Sue: attach the PO to the email held for Sue on Ready to send (the screen lists approved POs; the bot uses `{ po }` on `enquiry.hold_sue` or `enquiry.sue_attach_po`). A person presses Send to Sue. The attached PDF is a copy as of that moment, so attach it again if the PO is edited.
 6. **Record the order** against the PO: `POST /api/bisley-orders/sheets` or `/upload` with `po_number` (header `X-Po-Number` on upload). The warehouse refuses a PO that is not approved or sent, stores the number on the workbook, and marks an approved PO as `SENT`.
 7. Receiving updates `quantity_received`; the PO becomes `PART_RECEIVED`, `RECEIVED`, then `CLOSED`.
 
