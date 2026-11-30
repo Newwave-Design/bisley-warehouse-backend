@@ -20,10 +20,10 @@ export function ensureDeliveryServiceColumns(): Promise<void> {
   return ready;
 }
 
-/** True when the order is tagged white glove, so it can only be booked through SGK. */
+/** True when the order is tagged hallway delivery (stored as white_glove) or room of choice: both can only be booked through SGK. */
 export async function isWhiteGlove(pickListId: string): Promise<boolean> {
   await ensureDeliveryServiceColumns();
-  const result = await query(`SELECT white_glove FROM pick_lists WHERE id = $1`, [pickListId]);
+  const result = await query(`SELECT (white_glove OR room_of_choice) AS white_glove FROM pick_lists WHERE id = $1`, [pickListId]);
   return Boolean(result.rows[0]?.white_glove);
 }
 
@@ -31,19 +31,19 @@ export async function isWhiteGlove(pickListId: string): Promise<boolean> {
 export async function setWhiteGlove(pickListId: string, on: boolean): Promise<boolean | null> {
   await ensureDeliveryServiceColumns();
   const result = await query(
-    `UPDATE pick_lists SET white_glove = $2, updated_at = NOW() WHERE id = $1 RETURNING white_glove`,
+    `UPDATE pick_lists SET white_glove = $2, room_of_choice = CASE WHEN $2 THEN false ELSE room_of_choice END, updated_at = NOW() WHERE id = $1 RETURNING white_glove`,
     [pickListId, on],
   );
   return result.rows[0] ? Boolean(result.rows[0].white_glove) : null;
 }
 
-export const WHITE_GLOVE_MESSAGE = 'This order is tagged white glove, so it can only be booked through SGK.';
+export const WHITE_GLOVE_MESSAGE = 'This order is tagged for hallway or room of choice delivery, so it can only be booked through SGK.';
 
 /** Turns the room of choice upgrade on or off. Null when the order does not exist. */
 export async function setRoomOfChoice(pickListId: string, on: boolean): Promise<boolean | null> {
   await ensureDeliveryServiceColumns();
   const result = await query(
-    `UPDATE pick_lists SET room_of_choice = $2, updated_at = NOW() WHERE id = $1 RETURNING room_of_choice`,
+    `UPDATE pick_lists SET room_of_choice = $2, white_glove = CASE WHEN $2 THEN false ELSE white_glove END, updated_at = NOW() WHERE id = $1 RETURNING room_of_choice`,
     [pickListId, on],
   );
   return result.rows[0] ? Boolean(result.rows[0].room_of_choice) : null;

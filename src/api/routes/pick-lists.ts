@@ -338,7 +338,7 @@ router.get('/', authMiddleware, async (req: Request, res: Response) => {
          pl.deferred_at,
          pl.planned_at,
          pl.room_of_choice,
-         pl.white_glove,
+         (pl.white_glove OR pl.room_of_choice) AS white_glove,
          to_char(pl.named_delivery_on, 'YYYY-MM-DD') AS named_delivery_on,
          pl.payment_status,
          pl.purchase_order_number,
@@ -909,7 +909,7 @@ router.patch('/:pickListId/white-glove', authMiddleware, async (req: AuthRequest
       ids: [req.params.pickListId],
       actor: String(req.headers['x-actor'] || '').trim().slice(0, 120) || actorName(req.user),
       action: 'white-glove',
-      summary: saved ? 'Tagged white glove: book through SGK only' : 'White glove tag removed',
+      summary: saved ? 'Hallway delivery: book through SGK only' : 'Hallway delivery tag removed',
     })
     return res.json({ white_glove: saved })
   } catch (error: any) {

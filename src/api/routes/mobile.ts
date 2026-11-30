@@ -444,7 +444,7 @@ router.get('/pick-lists/:id', authMiddleware, async (req: AuthRequest, res: Resp
   try {
     const pl = await query(`
       SELECT pl.id, pl.pick_list_number, pl.medusa_order_id, pl.status, pl.created_at, pl.deferred_at,
-             to_char(pl.named_delivery_on, 'YYYY-MM-DD') AS named_delivery_on, pl.is_return,
+             to_char(pl.named_delivery_on, 'YYYY-MM-DD') AS named_delivery_on, pl.is_return, (COALESCE(pl.white_glove, false) OR COALESCE(pl.room_of_choice, false)) AS white_glove,
              pl.parent_pick_list_id, pl.customer_name, pl.customer_email, pl.shipping_address,
              (SELECT parent.pick_list_number FROM pick_lists parent
                WHERE parent.id = pl.parent_pick_list_id AND (pl.medusa_order_id LIKE '%-PF%' OR pl.medusa_order_id LIKE 'manual-%' OR pl.medusa_order_id LIKE 'part-%')) AS part_of_number,
