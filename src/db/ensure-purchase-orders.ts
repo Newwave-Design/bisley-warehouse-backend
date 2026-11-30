@@ -5,6 +5,12 @@ import { query } from './index.js';
  * Separate from supplier_orders, which is the New Wave / Genero replenishment request.
  */
 export async function ensurePurchaseOrders() {
+  // The Admin group can approve purchase orders. Only added when missing, so an admin who later turns it off for the group stays off.
+  await query(
+    `INSERT INTO group_permissions (group_id, permission_key, allowed)
+     SELECT g.id, 'approve_purchase_orders', true FROM user_groups g WHERE g.name = 'Admin'
+     ON CONFLICT (group_id, permission_key) DO NOTHING`,
+  );
   // The supplier's official name and address, printed on the PO. Optional: the PDF falls back to name and email.
   await query(`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS legal_name TEXT`);
   await query(`ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS address TEXT`);

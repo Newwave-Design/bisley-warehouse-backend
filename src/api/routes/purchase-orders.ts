@@ -10,7 +10,7 @@ import {
   allowSelfApproval, approvalDecision, canMove, cleanLines, linesEditable, poTotal, PO_STATUSES, type PoStatus,
 } from '../../lib/purchase-orders.js';
 import { createHiddenItem, resolveLineSkus } from '../../lib/po-sku.js';
-import { buildPoPdf, poPdfAllowed } from '../../lib/po-pdf.js';
+import { buildPoPdf, poPdfAllowed, PREVIEW_WATERMARK } from '../../lib/po-pdf.js';
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -190,12 +190,14 @@ router.get('/:id/pdf', async (req: AuthRequest, res: Response) => {
   try {
     const po = await loadPo({ query }, req.params.id);
     if (!po) return res.status(404).json({ error: 'Purchase order not found' });
-    if (!poPdfAllowed(po.status)) {
+    // ?preview=1 shows a PO that is not approved yet, stamped NOT APPROVED, so it can be checked before it goes for approval.
+    const preview = req.query.preview === '1' && !poPdfAllowed(po.status);
+    if (!poPdfAllowed(po.status) && !preview) {
       return res.status(409).json({ error: `${po.po_number} is ${String(po.status).toLowerCase().replace(/_/g, ' ')}. An admin has to approve it before there is a PDF to send` });
     }
-    const pdf = await buildPoPdf(po);
+    const pdf = await buildPoPdf(po, preview ? { watermark: PREVIEW_WATERMARK } : {});
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `inline; filename="${po.po_number}.pdf"`);
+    res.setHeader('Content-Disposition', `inline; filename="${po.po_number}${preview ? '-PREVIEW' : ''}.pdf"`);
     res.send(pdf);
   } catch (e) { res.status(500).json({ error: e instanceof Error ? e.message : 'Failed to build the PDF' }); }
 });
