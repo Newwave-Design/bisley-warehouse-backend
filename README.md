@@ -103,6 +103,10 @@ Webhook-created pick lists now also snapshot customer and delivery metadata for 
 POST: `account` (req), `order_id?`, `order_ref?`, `name?`, `sku` (req, e.g. `AOC4-av4`), `quantity` (req)  
 Returns: `status`, `bisley_order`, `Est_delivery` — poll periodically as delivery date updates.
 
+### Purchase Orders
+
+What we buy from suppliers such as Bisley: raised by staff, the customer desk or the bot, approved by a signed-in admin (the desk's shared token can never approve), then a PDF for the supplier and the PO number recorded on the Bisley order. Routes are under `/api/purchase-orders`, plus `po_number` on `/api/bisley-orders/sheets` and `/upload`. Full flow, rules, supplier details, PDF layout and the `PO_BUYER_*` settings are in [PURCHASE-ORDERS.md](PURCHASE-ORDERS.md).
+
 ### Supplier Orders
 | Method | Path | Description |
 |---|---|---|
