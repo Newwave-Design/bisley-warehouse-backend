@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildPoPdf, buyerDetails, gbp, lineText, poPdfAllowed, poTotals, supplierBlock, type PoPdfInput } from './po-pdf.ts'
+import { buildPoPdf, buyerDetails, gbp, lineText, poPdfAllowed, poTotals, supplierBlock, PREVIEW_WATERMARK, type PoPdfInput } from './po-pdf.ts'
 
 const po: PoPdfInput = {
   po_number: 'PO-1001', status: 'APPROVED', currency: 'GBP', supplier_name: 'Bisley', supplier_email: 'sue@example.com',
@@ -49,4 +49,11 @@ test('the purchaser is our full company name and registered address', () => {
   assert.match(buyer.name, /Ovara Products Ltd/)
   assert.ok(buyer.address.length >= 1)
   assert.equal(buyer.companyNo, '16708306')
+})
+
+test('a preview of an unapproved PO is stamped and is still a PDF', async () => {
+  const plain = await buildPoPdf(po)
+  const stamped = await buildPoPdf({ ...po, status: 'AWAITING_APPROVAL' }, { watermark: PREVIEW_WATERMARK })
+  assert.equal(stamped.subarray(0, 5).toString(), '%PDF-')
+  assert.notEqual(stamped.length, plain.length)
 })

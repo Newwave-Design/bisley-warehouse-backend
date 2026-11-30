@@ -62,7 +62,10 @@ export function lineText(line: PoPdfInput['lines'][number], deliveryAddress: str
   return { item, delivery: !isService && deliveryAddress ? `Delivery: ${deliveryAddress.replace(/\s*\n\s*/g, ', ')}` : '' };
 }
 
-export function buildPoPdf(po: PoPdfInput): Promise<Buffer> {
+/** The sheet is stamped across the page when it is a preview of a PO that has not been approved. */
+export const PREVIEW_WATERMARK = 'NOT APPROVED - DO NOT SEND';
+
+export function buildPoPdf(po: PoPdfInput, opts: { watermark?: string } = {}): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const buyer = buyerDetails();
     const doc = new PDFDocument({ size: 'A4', margin: 48, info: { Title: `Purchase order ${po.po_number}`, Author: buyer.name } });
@@ -70,6 +73,17 @@ export function buildPoPdf(po: PoPdfInput): Promise<Buffer> {
     doc.on('data', (c: Buffer) => chunks.push(c));
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
+
+    const stamp = () => {
+      if (!opts.watermark) return;
+      doc.save();
+      doc.rotate(-40, { origin: [doc.page.width / 2, doc.page.height / 2] });
+      doc.fillColor('#cc0000').fillOpacity(0.16).font('Helvetica-Bold').fontSize(34)
+        .text(opts.watermark, (doc.page.width - 700) / 2, doc.page.height / 2 - 18, { width: 700, align: 'center', lineBreak: false });
+      doc.restore();
+    };
+    stamp();
+    doc.on('pageAdded', stamp);
 
     const left = 48;
     const right = doc.page.width - 48;
