@@ -39,7 +39,7 @@ test('staging never emails SGK unless a test address is set', () => {
     assert.equal(sgkRecipient(), 'test@example.org');
     delete process.env.SGK_EMAIL_TO;
     delete process.env.WAREHOUSE_ENV;
-    assert.equal(sgkRecipient(), 'operations@sgkdistribution.co.uk');
+    assert.equal(sgkRecipient(), 'collections@sgkdistribution.co.uk');
   } finally {
     if (was.env === undefined) delete process.env.WAREHOUSE_ENV; else process.env.WAREHOUSE_ENV = was.env;
     if (was.to === undefined) delete process.env.SGK_EMAIL_TO; else process.env.SGK_EMAIL_TO = was.to;
@@ -59,10 +59,10 @@ test('the CSV goes to Resend as a base64 attachment and a refusal is reported', 
       return new Response(JSON.stringify({ id: 'msg_1' }), { status: 200 });
     }) as typeof fetch;
     const result = await emailCsvToSgk({ subject: 'S', text: 'T', filename: 'SGK-orders-2026-11-30.csv', csv: `${HEADER}\r\n` });
-    assert.deepEqual(result, { to: 'operations@sgkdistribution.co.uk', id: 'msg_1' });
+    assert.deepEqual(result, { to: 'collections@sgkdistribution.co.uk', id: 'msg_1' });
     assert.equal(seen!.url, 'https://api.resend.com/emails');
     assert.equal(seen!.auth, 'Bearer re_test');
-    assert.deepEqual(seen!.body.to, ['operations@sgkdistribution.co.uk']);
+    assert.deepEqual(seen!.body.to, ['collections@sgkdistribution.co.uk']);
     assert.equal(seen!.body.attachments[0].filename, 'SGK-orders-2026-11-30.csv');
     assert.equal(Buffer.from(seen!.body.attachments[0].content, 'base64').toString('utf8'), `${HEADER}\r\n`);
 
