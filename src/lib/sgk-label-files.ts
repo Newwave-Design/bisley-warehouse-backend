@@ -25,6 +25,7 @@ export function ensureSgkLabelFiles(): Promise<void> {
     )
       .then(() => query(`ALTER TABLE sgk_label_files ADD COLUMN IF NOT EXISTS zpl JSONB`))
       .then(() => query(`ALTER TABLE sgk_label_files ADD COLUMN IF NOT EXISTS pages INTEGER`))
+      .then(() => query(`ALTER TABLE sgk_label_files ADD COLUMN IF NOT EXISTS orders JSONB`))
       .then(() => query(`CREATE INDEX IF NOT EXISTS idx_sgk_label_files_day ON sgk_label_files (list_date)`))
       .then(() => undefined)
       .catch((error) => {
@@ -89,24 +90,62 @@ export async function deleteLabelFile(id: string): Promise<boolean> {
   return removed.rows.length > 0;
 }
 
-/** The label jobs a browser made from the PDF: one ZPL job per page, each a picture for the large printer. */
-export function cleanZplJobs(value: unknown): string[] | null {
-  if (!Array.isArray(value) || !value.length || value.length > 500) return null;
-  const jobs = value.map((job) => (typeof job === 'string' ? job.trim() : ''));
-  return jobs.every((job) => job.startsWith('^XA') && job.endsWith('^XZ') && job.length < 400_000) ? jobs : null;
+/**
+ * The label jobs a browser made from the PDF: one ZPL job per page, each a picture for the large printer, and the SGK order
+ * number each page belongs to (blank when it could not be read). A bare list of jobs is accepted too.
+ */
+export function cleanLabelUpload(value: unknown): { jobs: string[]; orders: string[] } | null {
+  const source = Array.isArray(value) ? { jobs: value, orders: [] } : value && typeof value === 'object' ? (value as { jobs?: unknown; orders?: unknown }) : null;
+  if (!source || !Array.isArray(source.jobs) || !source.jobs.length || source.jobs.length > 500) return null;
+  const jobs = source.jobs.map((job) => (typeof job === 'string' ? job.trim() : ''));
+  if (!jobs.every((job) => job.startsWith('^XA') && job.endsWith('^XZ') && job.length < 400_000)) return null;
+  const given = Array.isArray(source.orders) ? source.orders : [];
+  const orders = jobs.map((_job, index) => {
+    const order = typeof given[index] === 'string' ? (given[index] as string).trim().toUpperCase() : '';
+    return /^\d{6}OV$/.test(order) ? order : '';
+  });
+  return { jobs, orders };
 }
 
-export async function saveLabelZpl(id: string, jobs: string[]): Promise<boolean> {
+export async function saveLabelZpl(id: string, upload: { jobs: string[]; orders: string[] }): Promise<boolean> {
   await ensureSgkLabelFiles();
-  const saved = await query(`UPDATE sgk_label_files SET zpl = $2::jsonb, pages = $3 WHERE id = $1 RETURNING id`, [id, JSON.stringify(jobs), jobs.length]);
+  const saved = await query(
+    `UPDATE sgk_label_files SET zpl = $2::jsonb, orders = $3::jsonb, pages = $4 WHERE id = $1 RETURNING id`,
+    [id, JSON.stringify(upload.jobs), JSON.stringify(upload.orders), upload.jobs.length],
+  );
   return saved.rows.length > 0;
 }
 
 /** The ready-to-print jobs for a file, or null when it has not been converted yet. */
-export async function labelFileZpl(id: string): Promise<{ filename: string; jobs: string[] } | null> {
+export async function labelFileZpl(id: string): Promise<{ filename: string; jobs: string[]; orders: string[] } | null> {
   await ensureSgkLabelFiles();
-  const found = await query(`SELECT filename, zpl FROM sgk_label_files WHERE id = $1`, [id]);
+  const found = await query(`SELECT filename, zpl, orders FROM sgk_label_files WHERE id = $1`, [id]);
   const row = found.rows[0];
   if (!row || !Array.isArray(row.zpl)) return null;
-  return { filename: row.filename, jobs: row.zpl as string[] };
+  return { filename: row.filename, jobs: row.zpl as string[], orders: Array.isArray(row.orders) ? (row.orders as string[]) : [] };
+}
+
+/** How many labels each SGK order number has across the stored files (newest file wins when an order is in two). */
+export async function labelCountsByOrder(): Promise<Map<string, number>> {
+  await ensureSgkLabelFiles();
+  const found = await query(`SELECT orders FROM sgk_label_files WHERE orders IS NOT NULL ORDER BY uploaded_at ASC LIMIT 400`);
+  const counts = new Map<string, number>();
+  for (const row of found.rows as { orders: unknown }[]) {
+    const here = new Map<string, number>();
+    for (const order of Array.isArray(row.orders) ? (row.orders as string[]) : []) if (order) here.set(order, (here.get(order) || 0) + 1);
+    for (const [order, count] of here) counts.set(order, count);
+  }
+  return counts;
+}
+
+/** The print jobs for one SGK order: its pages from the newest file that has it. Empty when there are none. */
+export async function labelJobsForOrder(orderNo: string): Promise<string[]> {
+  await ensureSgkLabelFiles();
+  const found = await query(
+    `SELECT zpl, orders FROM sgk_label_files WHERE orders IS NOT NULL AND zpl IS NOT NULL AND jsonb_exists(orders, $1) ORDER BY uploaded_at DESC LIMIT 1`,
+    [orderNo],
+  );
+  const row = found.rows[0] as { zpl: string[]; orders: string[] } | undefined;
+  if (!row) return [];
+  return row.zpl.filter((_job, index) => row.orders[index] === orderNo);
 }

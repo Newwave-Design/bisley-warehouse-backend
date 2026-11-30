@@ -16,7 +16,7 @@ import { packagingText, packToUse, sgkCartonLabels, type CartonPackaging, type P
 import { attachPackaging } from '../../lib/pick-list-packaging.js';
 import { SGK_COLUMNS, sgkCsv, sgkDriverNotes, sgkItems, sgkRows, shopOrderNumber, sgkOrderNo, type SgkPiece, type SgkRow } from '../../lib/sgk.js';
 import { ensureDeliveryServiceColumns } from '../../lib/delivery-services.js';
-import { MAX_LABEL_PDF_BYTES, cleanFileName, cleanZplJobs, deleteLabelFile, labelFilePdf, labelFileZpl, saveLabelZpl, labelFilesByDay, looksLikePdf, saveLabelFile } from '../../lib/sgk-label-files.js';
+import { MAX_LABEL_PDF_BYTES, cleanFileName, cleanLabelUpload, deleteLabelFile, labelCountsByOrder, labelFilePdf, labelFileZpl, labelJobsForOrder, saveLabelZpl, labelFilesByDay, looksLikePdf, saveLabelFile } from '../../lib/sgk-label-files.js';
 import { SgkMailError, batchFileName, csvWeight, emailCsvToSgk, listDays, longDay, mailText, nextBatchNo, nextWorkingDay, resend, saveBatch, savedFile, sendCollectionForBatch } from '../../lib/sgk-mail.js';
 
 const router = express.Router();
@@ -502,15 +502,15 @@ router.get('/labels/:id/file', authMiddleware, async (req: AuthRequest, res: Res
 router.put('/labels/:id/zpl', authMiddleware, express.text({ type: 'text/plain', limit: '24mb' }), async (req: AuthRequest, res: Response) => {
   const id = String(req.params.id || '');
   if (!UUID.test(id)) return res.status(400).json({ error: 'Not a label file id' });
-  let jobs: string[] | null = null;
+  let upload: ReturnType<typeof cleanLabelUpload> = null;
   try {
-    jobs = cleanZplJobs(JSON.parse(String(req.body || '')));
+    upload = cleanLabelUpload(JSON.parse(String(req.body || '')));
   } catch {
-    jobs = null;
+    upload = null;
   }
-  if (!jobs) return res.status(400).json({ error: 'Send the label jobs as a JSON list of ZPL' });
+  if (!upload) return res.status(400).json({ error: 'Send the label jobs as JSON: { jobs: [ZPL], orders: [order numbers] }' });
   try {
-    return (await saveLabelZpl(id, jobs)) ? res.json({ pages: jobs.length }) : res.status(404).json({ error: 'That label file was not found' });
+    return (await saveLabelZpl(id, upload)) ? res.json({ pages: upload.jobs.length }) : res.status(404).json({ error: 'That label file was not found' });
   } catch (error) {
     console.error('SGK label zpl save failed', error instanceof Error ? error.message : 'failed');
     return res.status(500).json({ error: 'Could not keep the label jobs' });
@@ -527,6 +527,48 @@ router.get('/labels/:id/zpl', authMiddleware, async (req: AuthRequest, res: Resp
   } catch (error) {
     console.error('SGK label zpl read failed', error instanceof Error ? error.message : 'failed');
     return res.status(500).json({ error: 'Could not read the label jobs' });
+  }
+});
+
+/**
+ * GET /api/sgk/order-labels: for the handheld's SGK tab. { labels: { [pickListId]: number of SGK labels ready to print } } for
+ * SGK orders from the last 60 days that have a label page in a stored PDF.
+ */
+router.get('/order-labels', authMiddleware, async (_req: AuthRequest, res: Response) => {
+  try {
+    const counts = await labelCountsByOrder();
+    if (!counts.size) return res.json({ labels: {} });
+    const lists = await query(
+      `SELECT DISTINCT cb.pick_list_id, pl.pick_list_number
+         FROM collection_bookings cb JOIN pick_lists pl ON pl.id = cb.pick_list_id
+        WHERE cb.courier = 'SGK' AND cb.status <> 'cancelled' AND COALESCE(cb.direction, 'outbound') <> 'return'
+          AND (cb.sent_at IS NULL OR cb.sent_at > NOW() - INTERVAL '60 days')`,
+    );
+    const labels: Record<string, number> = {};
+    for (const row of lists.rows as { pick_list_id: string; pick_list_number: string }[]) {
+      const count = counts.get(sgkOrderNo(row.pick_list_number || ''));
+      if (count) labels[row.pick_list_id] = count;
+    }
+    return res.json({ labels });
+  } catch (error) {
+    console.error('SGK order labels failed', error instanceof Error ? error.message : 'failed');
+    return res.status(500).json({ error: 'Could not look up the SGK labels' });
+  }
+});
+
+/** GET /api/sgk/order-labels/:pickListId: { orderNo, jobs } ready to print for one order (every carton). 404 when it has none. */
+router.get('/order-labels/:pickListId', authMiddleware, async (req: AuthRequest, res: Response) => {
+  const pickListId = String(req.params.pickListId || '');
+  if (!UUID.test(pickListId)) return res.status(400).json({ error: 'Not an order id' });
+  try {
+    const found = await query(`SELECT pick_list_number FROM pick_lists WHERE id = $1`, [pickListId]);
+    if (!found.rows[0]) return res.status(404).json({ error: 'Order not found' });
+    const orderNo = sgkOrderNo(found.rows[0].pick_list_number || '');
+    const jobs = orderNo ? await labelJobsForOrder(orderNo) : [];
+    return jobs.length ? res.json({ orderNo, jobs }) : res.status(404).json({ error: 'SGK has not sent labels for this order yet' });
+  } catch (error) {
+    console.error('SGK order labels read failed', error instanceof Error ? error.message : 'failed');
+    return res.status(500).json({ error: 'Could not read the SGK labels' });
   }
 });
 
