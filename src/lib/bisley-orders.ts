@@ -274,6 +274,7 @@ export function ensureBisleyOrders(): Promise<void> {
           line_cost_gbp NUMERIC(12, 2),
           note TEXT
         )`);
+      await query(`ALTER TABLE bisley_order_sheets ADD COLUMN IF NOT EXISTS po_number VARCHAR(40)`);
       await query(`CREATE INDEX IF NOT EXISTS idx_bisley_order_lines_sheet ON bisley_order_lines (sheet_id)`);
       await query(`CREATE INDEX IF NOT EXISTS idx_bisley_order_lines_sku ON bisley_order_lines (LOWER(sku), kind)`);
     })().catch((error) => {
@@ -290,6 +291,8 @@ export interface SheetInput {
   cut_off?: string | null;
   sent_to?: string | null;
   bisley_ref?: string | null;
+  /** The approved purchase order (PO-1001) this workbook was sent against. */
+  po_number?: string | null;
   booked_for?: string | null;
   file_name?: string | null;
   source?: string | null;
@@ -307,8 +310,8 @@ export async function saveSheet(input: SheetInput, actor: string): Promise<{ id:
   try {
     await client.query('BEGIN');
     const sheet = await client.query(
-      `INSERT INTO bisley_order_sheets (ref, sent_at, cut_off, sent_to, bisley_ref, booked_for, file_name, source, note, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      `INSERT INTO bisley_order_sheets (ref, sent_at, cut_off, sent_to, bisley_ref, booked_for, file_name, source, note, created_by, po_number)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        ON CONFLICT (ref) DO UPDATE SET
          sent_at = EXCLUDED.sent_at,
          cut_off = COALESCE(EXCLUDED.cut_off, bisley_order_sheets.cut_off),
@@ -318,10 +321,11 @@ export async function saveSheet(input: SheetInput, actor: string): Promise<{ id:
          file_name = COALESCE(EXCLUDED.file_name, bisley_order_sheets.file_name),
          source = EXCLUDED.source,
          note = COALESCE(EXCLUDED.note, bisley_order_sheets.note),
+         po_number = COALESCE(EXCLUDED.po_number, bisley_order_sheets.po_number),
          updated_at = NOW()
        RETURNING id`,
       [input.ref, input.sent_at, input.cut_off ?? null, input.sent_to ?? null, input.bisley_ref ?? null,
-        input.booked_for ?? null, input.file_name ?? null, input.source ?? 'upload', input.note ?? null, actor],
+        input.booked_for ?? null, input.file_name ?? null, input.source ?? 'upload', input.note ?? null, actor, input.po_number ?? null],
     );
     const id = sheet.rows[0].id as string;
     const kinds = [...new Set(input.lines.map((line) => line.kind))];
@@ -350,7 +354,7 @@ export const PAID_OFF_SQL = `SELECT LOWER(l.sku) AS sku, SUM(l.quantity)::int AS
 export async function bisleyOrdersOverview() {
   await Promise.all([ensureBisleyOrders(), ensureBondedStock()]);
   const [sheetsRes, linesRes, costsRes, stockRes, bondedRes] = await Promise.all([
-    query(`SELECT id, ref, sent_at, cut_off, sent_to, bisley_ref, booked_for::text AS booked_for, delivered_at::text AS delivered_at,
+    query(`SELECT id, ref, sent_at, cut_off, sent_to, bisley_ref, po_number, booked_for::text AS booked_for, delivered_at::text AS delivered_at,
                   file_name, source, note FROM bisley_order_sheets ORDER BY sent_at`),
     query(`SELECT l.id, l.sheet_id, l.kind, l.sku, l.quantity, l.unit_cost_gbp::float8 AS unit_cost_gbp,
                   l.line_cost_gbp::float8 AS line_cost_gbp, l.note FROM bisley_order_lines l`),
@@ -359,7 +363,7 @@ export async function bisleyOrdersOverview() {
     query(`SELECT LOWER(product_sku) AS sku, SUM(quantity)::int AS qty FROM warehouse_inventory WHERE quantity > 0 GROUP BY LOWER(product_sku)`),
     query(`SELECT product_sku AS sku, units FROM bonded_stock`),
   ]);
-  type Sheet = { id: string; ref: string; sent_at: Date; cut_off: string | null; sent_to: string | null; bisley_ref: string | null;
+  type Sheet = { id: string; ref: string; sent_at: Date; cut_off: string | null; sent_to: string | null; bisley_ref: string | null; po_number: string | null;
     booked_for: string | null; delivered_at: string | null; file_name: string | null; source: string | null; note: string | null };
   type Line = { id: string; sheet_id: string; kind: LineKind; sku: string; quantity: number; unit_cost_gbp: number | null; line_cost_gbp: number | null; note: string | null };
   const sheets = sheetsRes.rows as Sheet[];

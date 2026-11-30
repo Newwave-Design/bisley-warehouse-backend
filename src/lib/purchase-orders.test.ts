@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { approvalDecision, canMove, cleanLines, linesEditable, poTotal, receivedStatus } from './purchase-orders.ts'
+import { poCanBeSent } from './po-workbook.ts'
 
 test('a PO moves forward only through approval', () => {
   assert.equal(canMove('DRAFT', 'AWAITING_APPROVAL'), true)
@@ -26,6 +27,19 @@ test('only an approver approves, and not their own PO', () => {
   assert.equal(approvalDecision({ hasPermission: true, approverId: 'a', creatorId: 'a' }).ok, false)
   assert.equal(approvalDecision({ hasPermission: true, approverId: 'a', creatorId: 'a', allowSelf: true }).ok, true)
   assert.equal(approvalDecision({ hasPermission: true, approverId: 'a', creatorId: null }).ok, true)
+})
+
+test('the shared desk token can never approve, even with every permission', () => {
+  assert.equal(approvalDecision({ hasPermission: true, approverId: '1', creatorId: null }).ok, false)
+  assert.equal(approvalDecision({ hasPermission: true, approverId: undefined, creatorId: null }).ok, false)
+})
+
+test('a workbook can only go out against an approved or sent PO', () => {
+  assert.equal(poCanBeSent('APPROVED'), true)
+  assert.equal(poCanBeSent('SENT'), true)
+  assert.equal(poCanBeSent('DRAFT'), false)
+  assert.equal(poCanBeSent('AWAITING_APPROVAL'), false)
+  assert.equal(poCanBeSent('CANCELLED'), false)
 })
 
 test('lines need a SKU, a whole quantity and a price', () => {
