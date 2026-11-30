@@ -10,6 +10,7 @@ import {
   allowSelfApproval, approvalDecision, canMove, cleanLines, linesEditable, poTotal, PO_STATUSES, type PoStatus,
 } from '../../lib/purchase-orders.js';
 import { createHiddenItem, resolveLineSkus } from '../../lib/po-sku.js';
+import { buildPoPdf, poPdfAllowed } from '../../lib/po-pdf.js';
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -148,6 +149,21 @@ router.get('/on-order', async (req: AuthRequest, res: Response) => {
     );
     res.json({ on_order: r.rows });
   } catch (e) { res.status(500).json({ error: e instanceof Error ? e.message : 'Failed to read on-order stock' }); }
+});
+
+/** The purchase order as a PDF to give the supplier. Only once an admin has approved it. */
+router.get('/:id/pdf', async (req: AuthRequest, res: Response) => {
+  try {
+    const po = await loadPo({ query }, req.params.id);
+    if (!po) return res.status(404).json({ error: 'Purchase order not found' });
+    if (!poPdfAllowed(po.status)) {
+      return res.status(409).json({ error: `${po.po_number} is ${String(po.status).toLowerCase().replace(/_/g, ' ')}. An admin has to approve it before there is a PDF to send` });
+    }
+    const pdf = await buildPoPdf(po);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${po.po_number}.pdf"`);
+    res.send(pdf);
+  } catch (e) { res.status(500).json({ error: e instanceof Error ? e.message : 'Failed to build the PDF' }); }
 });
 
 router.get('/:id', async (req: AuthRequest, res: Response) => {
