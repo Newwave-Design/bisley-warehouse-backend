@@ -16,6 +16,7 @@ import { packagingText, packToUse, sgkCartonLabels, type CartonPackaging, type P
 import { attachPackaging } from '../../lib/pick-list-packaging.js';
 import { SGK_COLUMNS, sgkCsv, sgkDriverNotes, sgkItems, sgkRows, shopOrderNumber, sgkOrderNo, type SgkPiece, type SgkRow } from '../../lib/sgk.js';
 import { ensureDeliveryServiceColumns } from '../../lib/delivery-services.js';
+import { MAX_LABEL_PDF_BYTES, cleanFileName, cleanZplJobs, deleteLabelFile, labelFilePdf, labelFileZpl, saveLabelZpl, labelFilesByDay, looksLikePdf, saveLabelFile } from '../../lib/sgk-label-files.js';
 import { SgkMailError, batchFileName, csvWeight, emailCsvToSgk, listDays, longDay, mailText, nextBatchNo, nextWorkingDay, resend, saveBatch, savedFile, sendCollectionForBatch } from '../../lib/sgk-mail.js';
 
 const router = express.Router();
@@ -421,7 +422,8 @@ router.post('/email', authMiddleware, async (req: AuthRequest, res: Response) =>
 /** GET /api/sgk/days: every day a list was emailed, newest first, with its lists. */
 router.get('/days', authMiddleware, async (_req: AuthRequest, res: Response) => {
   try {
-    return res.json({ days: await listDays() });
+    const [days, files] = await Promise.all([listDays(), labelFilesByDay()]);
+    return res.json({ days: days.map((day) => ({ ...day, labelFiles: files.get(day.date) || [] })) });
   } catch (error) {
     console.error('SGK days failed', error instanceof Error ? error.message : 'failed');
     return res.status(500).json({ error: 'Could not load the sent lists' });
@@ -458,6 +460,85 @@ router.post('/days/:date/resend', authMiddleware, async (req: AuthRequest, res: 
     if (error instanceof SgkMailError) return res.status(error.status).json({ error: error.message });
     console.error('SGK resend failed', error instanceof Error ? error.message : 'failed');
     return res.status(500).json({ error: 'Could not send the list again' });
+  }
+});
+
+/**
+ * POST /api/sgk/days/:date/labels?name=file.pdf: the body is the PDF itself (Content-Type application/pdf).
+ * Keeps the label PDF SGK sent back for that day, so the labels can be printed from the Lists tab.
+ */
+router.post('/days/:date/labels', authMiddleware, express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: MAX_LABEL_PDF_BYTES }), async (req: AuthRequest, res: Response) => {
+  const date = String(req.params.date || '');
+  if (!DAY.test(date)) return res.status(400).json({ error: 'The day must be YYYY-MM-DD' });
+  if (!looksLikePdf(req.body)) return res.status(400).json({ error: 'That is not a PDF file' });
+  try {
+    return res.status(201).json(await saveLabelFile({ date, filename: cleanFileName(req.query.name), pdf: req.body, by: actorName(req.user) }));
+  } catch (error) {
+    console.error('SGK label file save failed', error instanceof Error ? error.message : 'failed');
+    return res.status(500).json({ error: 'Could not keep the label file' });
+  }
+});
+
+/** GET /api/sgk/labels/:id/file: the stored label PDF. */
+router.get('/labels/:id/file', authMiddleware, async (req: AuthRequest, res: Response) => {
+  const id = String(req.params.id || '');
+  if (!UUID.test(id)) return res.status(400).json({ error: 'Not a label file id' });
+  try {
+    const file = await labelFilePdf(id);
+    if (!file) return res.status(404).json({ error: 'That label file was not found' });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${file.filename.replace(/"/g, '')}"`);
+    return res.send(file.pdf);
+  } catch (error) {
+    console.error('SGK label file read failed', error instanceof Error ? error.message : 'failed');
+    return res.status(500).json({ error: 'Could not read the label file' });
+  }
+});
+
+/**
+ * PUT /api/sgk/labels/:id/zpl: the page pictures made from the PDF, as text (a JSON array of ZPL jobs, Content-Type text/plain).
+ * Kept so the labels print without the PDF being drawn again, from the dashboard or a handheld.
+ */
+router.put('/labels/:id/zpl', authMiddleware, express.text({ type: 'text/plain', limit: '24mb' }), async (req: AuthRequest, res: Response) => {
+  const id = String(req.params.id || '');
+  if (!UUID.test(id)) return res.status(400).json({ error: 'Not a label file id' });
+  let jobs: string[] | null = null;
+  try {
+    jobs = cleanZplJobs(JSON.parse(String(req.body || '')));
+  } catch {
+    jobs = null;
+  }
+  if (!jobs) return res.status(400).json({ error: 'Send the label jobs as a JSON list of ZPL' });
+  try {
+    return (await saveLabelZpl(id, jobs)) ? res.json({ pages: jobs.length }) : res.status(404).json({ error: 'That label file was not found' });
+  } catch (error) {
+    console.error('SGK label zpl save failed', error instanceof Error ? error.message : 'failed');
+    return res.status(500).json({ error: 'Could not keep the label jobs' });
+  }
+});
+
+/** GET /api/sgk/labels/:id/zpl: { filename, jobs } ready to print, or 404 when the PDF has not been converted yet. */
+router.get('/labels/:id/zpl', authMiddleware, async (req: AuthRequest, res: Response) => {
+  const id = String(req.params.id || '');
+  if (!UUID.test(id)) return res.status(400).json({ error: 'Not a label file id' });
+  try {
+    const file = await labelFileZpl(id);
+    return file ? res.json(file) : res.status(404).json({ error: 'These labels have not been prepared for printing yet' });
+  } catch (error) {
+    console.error('SGK label zpl read failed', error instanceof Error ? error.message : 'failed');
+    return res.status(500).json({ error: 'Could not read the label jobs' });
+  }
+});
+
+/** DELETE /api/sgk/labels/:id: removes a stored label PDF (for one uploaded by mistake). */
+router.delete('/labels/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
+  const id = String(req.params.id || '');
+  if (!UUID.test(id)) return res.status(400).json({ error: 'Not a label file id' });
+  try {
+    return (await deleteLabelFile(id)) ? res.json({ removed: true }) : res.status(404).json({ error: 'That label file was not found' });
+  } catch (error) {
+    console.error('SGK label file delete failed', error instanceof Error ? error.message : 'failed');
+    return res.status(500).json({ error: 'Could not remove the label file' });
   }
 });
 
