@@ -16,6 +16,7 @@ import { packagingText, packToUse, sgkCartonLabels, type CartonPackaging, type P
 import { attachPackaging } from '../../lib/pick-list-packaging.js';
 import { SGK_COLUMNS, sgkCsv, sgkDriverNotes, sgkItems, sgkRows, shopOrderNumber, sgkOrderNo, type SgkPiece, type SgkRow } from '../../lib/sgk.js';
 import { ensureDeliveryServiceColumns } from '../../lib/delivery-services.js';
+import { SgkMailError, batchFileName, emailCsvToSgk, listDays, longDay, mailText, nextBatchNo, resend, saveBatch, savedFile } from '../../lib/sgk-mail.js';
 
 const router = express.Router();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -335,6 +336,31 @@ router.post('/remove', authMiddleware, async (req: AuthRequest, res: Response) =
   }
 });
 
+/** Marks the queued orders sent: each one ships the way a booked APC or DX collection does. Returns the orders it moved. */
+async function markQueuedSent(pickListIds: string[], collectionDate: string): Promise<string[]> {
+  const updated = await query(
+    `UPDATE collection_bookings
+        SET sent_at = NOW(), collection_date = $2, updated_at = NOW()
+      WHERE pick_list_id = ANY($1::uuid[]) AND courier = 'SGK' AND status <> 'cancelled' AND sent_at IS NULL
+        AND COALESCE(direction, 'outbound') <> 'return'
+      RETURNING pick_list_id`,
+    [pickListIds, collectionDate],
+  );
+  return [...new Set((updated.rows as { pick_list_id: string }[]).map((row) => row.pick_list_id))];
+}
+
+/** Shipping, fulfilling in the shop and taking stock for orders just marked sent. Runs after the answer has gone. */
+async function finishSent(done: string[], actor: string, userId: string): Promise<void> {
+  for (const pickListId of done) {
+    await shipBookedPickList(pickListId, actor).catch((error) => console.warn('Marking the SGK order shipped failed', error instanceof Error ? error.message : 'failed'));
+    await fulfillPickListInMedusa(pickListId).catch((error) => console.warn('Fulfilling the SGK order failed', error instanceof Error ? error.message : 'failed'));
+    await takeStockForBookedCollection(pickListId, userId).catch((error) => console.warn('Removing SGK stock failed', error instanceof Error ? error.message : 'failed'));
+  }
+  void shipCollectionsDueToday().catch(() => undefined);
+}
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
 /**
  * POST /api/sgk/mark-sent: { pickListIds, collectionDate? }.
  * SGK has the orders, so each one ships the way a booked APC or DX collection does: the order moves to Shipped,
@@ -344,29 +370,89 @@ router.post('/mark-sent', authMiddleware, async (req: AuthRequest, res: Response
   const pickListIds = ids(req.body?.pickListIds);
   if (!pickListIds.length) return res.status(400).json({ error: 'Choose at least one order' });
   const date = String(req.body?.collectionDate || '').trim();
-  const collectionDate = /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : stamp();
+  const collectionDate = DAY.test(date) ? date : stamp();
   try {
-    const updated = await query(
-      `UPDATE collection_bookings
-          SET sent_at = NOW(), collection_date = $2, updated_at = NOW()
-        WHERE pick_list_id = ANY($1::uuid[]) AND courier = 'SGK' AND status <> 'cancelled' AND sent_at IS NULL
-          AND COALESCE(direction, 'outbound') <> 'return'
-        RETURNING pick_list_id`,
-      [pickListIds, collectionDate],
-    );
-    const done = [...new Set((updated.rows as { pick_list_id: string }[]).map((row) => row.pick_list_id))];
+    const done = await markQueuedSent(pickListIds, collectionDate);
     res.json({ sent: done.length, pickListIds: done });
-    const actor = actorName(req.user);
-    const userId = String(req.user?.id || '');
-    for (const pickListId of done) {
-      await shipBookedPickList(pickListId, actor).catch((error) => console.warn('Marking the SGK order shipped failed', error instanceof Error ? error.message : 'failed'));
-      await fulfillPickListInMedusa(pickListId).catch((error) => console.warn('Fulfilling the SGK order failed', error instanceof Error ? error.message : 'failed'));
-      await takeStockForBookedCollection(pickListId, userId).catch((error) => console.warn('Removing SGK stock failed', error instanceof Error ? error.message : 'failed'));
-    }
-    void shipCollectionsDueToday().catch(() => undefined);
+    await finishSent(done, actorName(req.user), String(req.user?.id || ''));
   } catch (error) {
     console.error('SGK mark sent failed', error instanceof Error ? error.message : 'query failed');
     if (!res.headersSent) res.status(500).json({ error: 'Could not mark the orders as sent' });
+  }
+});
+
+/**
+ * POST /api/sgk/email: { pickListIds? }. Emails the queued orders (the chosen ones, or the whole queue) to SGK as a CSV,
+ * saves the list as it was sent under today's date, and marks the orders sent. A second send on the same day is another
+ * list on that day. If the email does not go, nothing is saved and nothing is marked sent.
+ */
+router.post('/email', authMiddleware, async (req: AuthRequest, res: Response) => {
+  const pickListIds = ids(req.body?.pickListIds);
+  try {
+    const consignments = await loadConsignments({ view: 'queued', pickListIds });
+    if (!consignments.length) return res.status(404).json({ error: 'Nothing in the SGK queue to send' });
+    const missing = consignments.filter((consignment) => !consignment.orderNo);
+    if (missing.length) return res.status(409).json({ error: `Order ${missing[0].customerName || missing[0].pickListNumber} has no order number SGK can use` });
+    const date = stamp();
+    const batchNo = await nextBatchNo(date);
+    const csv = sgkCsv(exportRows(consignments));
+    const orders = consignments.length;
+    const subject = `Bisley orders for SGK, ${longDay(date)}${batchNo > 1 ? ` (list ${batchNo}, added to the day)` : ''}`;
+    const sent = await emailCsvToSgk({ subject, text: mailText({ date, orders, kind: batchNo > 1 ? 'more' : 'first' }), filename: batchFileName(date, batchNo), csv });
+    const by = actorName(req.user);
+    const sentIds = consignments.map((consignment) => consignment.pickListId);
+    // The email is out, so the list is saved before anything else can fail.
+    await saveBatch({ date, batchNo, csv, orders, pickListIds: sentIds, recipient: sent.to, subject, by, providerId: sent.id });
+    const done = await markQueuedSent(sentIds, date);
+    res.json({ sent: done.length, orders, date, batchNo, to: sent.to });
+    await finishSent(done, by, String(req.user?.id || ''));
+  } catch (error) {
+    if (error instanceof SgkMailError) return res.status(error.status).json({ error: error.message });
+    console.error('SGK email failed', error instanceof Error ? error.message : 'failed');
+    if (!res.headersSent) res.status(500).json({ error: 'Could not email the list to SGK' });
+  }
+});
+
+/** GET /api/sgk/days: every day a list was emailed, newest first, with its lists. */
+router.get('/days', authMiddleware, async (_req: AuthRequest, res: Response) => {
+  try {
+    return res.json({ days: await listDays() });
+  } catch (error) {
+    console.error('SGK days failed', error instanceof Error ? error.message : 'failed');
+    return res.status(500).json({ error: 'Could not load the sent lists' });
+  }
+});
+
+/** GET /api/sgk/days/:date/file?sendId=: the saved CSV for a list, or for the whole day. */
+router.get('/days/:date/file', authMiddleware, async (req: AuthRequest, res: Response) => {
+  const date = String(req.params.date || '');
+  if (!DAY.test(date)) return res.status(400).json({ error: 'The day must be YYYY-MM-DD' });
+  const sendId = req.query.sendId ? String(req.query.sendId) : undefined;
+  if (sendId && !UUID.test(sendId)) return res.status(400).json({ error: 'Not a list id' });
+  try {
+    const file = await savedFile(date, sendId);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`);
+    return res.send(file.csv);
+  } catch (error) {
+    if (error instanceof SgkMailError) return res.status(error.status).json({ error: error.message });
+    console.error('SGK saved file failed', error instanceof Error ? error.message : 'failed');
+    return res.status(500).json({ error: 'Could not read the saved list' });
+  }
+});
+
+/** POST /api/sgk/days/:date/resend: { sendId? }. Emails a saved list, or the whole day, to SGK again. */
+router.post('/days/:date/resend', authMiddleware, async (req: AuthRequest, res: Response) => {
+  const date = String(req.params.date || '');
+  if (!DAY.test(date)) return res.status(400).json({ error: 'The day must be YYYY-MM-DD' });
+  const sendId = req.body?.sendId ? String(req.body.sendId) : undefined;
+  if (sendId && !UUID.test(sendId)) return res.status(400).json({ error: 'Not a list id' });
+  try {
+    return res.json(await resend({ date, sendId, by: actorName(req.user) }));
+  } catch (error) {
+    if (error instanceof SgkMailError) return res.status(error.status).json({ error: error.message });
+    console.error('SGK resend failed', error instanceof Error ? error.message : 'failed');
+    return res.status(500).json({ error: 'Could not send the list again' });
   }
 });
 
