@@ -79,9 +79,32 @@ Each stop has `contact.status`: `not_told`, `told`, `confirmed`, or `retell` (th
 
 Route `status`: `PLANNED` (can be changed), `LOCKED` (fixed until unlocked), `OUT` (left the warehouse), `DONE`.
 
+## Labels
+
+Our own labels, so a van piece is never mistaken for a carrier's parcel. One 102 x 76 mm label per piece on the medium printer (`src/lib/van-label.ts`):
+
+- a black **OUR VAN** band with the order number and "NOT FOR A COURIER",
+- the delivery day and the van in large type, and the piece count (2/5),
+- customer, address, postcode, phone, and the order number as a QR code,
+- what the piece is, its weight, NO CARTON or BOXED, and a black **HEAVY: FLOOR ONLY, DO NOT STACK** band on a heavy piece.
+
+The drop number is not on the label, because the order of a run changes on the day. The day and van are; when either changes after printing, or the number of pieces does, the stop has `label.stale` and a warning to print again.
+
+- `GET /stops/:id/labels` and `GET /:id/labels` (whole van, in loading order; `?needed=1` for only the stops that need printing) return `stops: [{ stopId, labels, jobs }]`: `labels` are the fields, `jobs` the ZPL.
+- `POST /labels/printed` `{ stop_ids }` records what was printed.
+
+## Changing things on the day
+
+- **Before the van leaves**: everything can be changed and undone. A locked van has to be unlocked first.
+- **Once it is out**: the order of its drops can still be changed (`POST /stops/:id/move` with `position`, or `POST /:id/order`). The shortest order keeps the drops already made and orders the rest from the last one. Arrival times run from when the van really left.
+- **A drop that was not delivered**, or never reached, can be carried over to a van that has not left (`POST /stops/:id/move` with `route_id`). Its order is already shipped, so the next van does not ship it again; its customer shows as needing to be told the new day, and its labels as needing a reprint.
+- A delivered drop stays on its van. Nothing can be added to, or taken off, a van that is out.
+
 ## What this does not do yet
 
-- A failed drop stays marked shipped. Bringing it back into stock and rebooking it is done by hand.
+- A failed drop stays marked shipped. It can be carried over to another van; bringing it back into stock instead is done by hand.
+- Nothing can be added to a van once it is out.
+- The labels have not been printed on a real printer yet: check the layout on the medium printer before relying on it.
 - No delivery proof (photo or signature) and no tracking link for the customer.
 - No time windows per customer: arrival times are where the stop falls in the run.
 - Returns are not collected by the van.

@@ -6,7 +6,7 @@ import express, { Response } from 'express';
 import { authMiddleware, AuthRequest } from '../../middleware/auth.js';
 import { actorName } from '../../lib/pick-list-events.js';
 import {
-  VanRouteError, addStops, cleanCustomStop, createRoute, deleteRoute, departRoute, ordersOnVans, recordOutcome, toTellCount, listChanges, loadCandidates, loadRoute, loadRoutes, moveStop,
+  VanRouteError, addStops, cleanCustomStop, createRoute, deleteRoute, departRoute, labelsForRoute, labelsForStop, markLabelsPrinted, ordersOnVans, recordOutcome, toTellCount, listChanges, loadCandidates, loadRoute, loadRoutes, moveStop,
   plan, quote, recordContact, removeStop, reorderRoute, setRouteStatus, stopWithRoute, stopsToTell, undoChange, updateRoute, updateStop,
 } from '../../lib/van-routes.js';
 import { dateEmail, sendDateEmail } from '../../lib/van-mail.js';
@@ -115,6 +115,12 @@ router.post('/stops/:id/move', handle(async (req) => {
 /** DELETE /api/van-routes/stops/:id: take it off the van. The order goes back to the candidates. */
 router.delete('/stops/:id', handle(async (req) => ({ change: await removeStop(req.params.id, actor(req)) })));
 
+/** GET /api/van-routes/stops/:id/labels: one label per piece for this stop, as fields and as ZPL jobs. */
+router.get('/stops/:id/labels', handle(async (req) => ({ stops: [await labelsForStop(req.params.id)] })));
+
+/** POST /api/van-routes/labels/printed: { stop_ids }. Records what was printed, so a later change of day or van asks for a reprint. */
+router.post('/labels/printed', handle(async (req) => ({ recorded: await markLabelsPrinted(list(req.body?.stop_ids), actor(req)) })));
+
 /** POST /api/van-routes/stops/:id/outcome: delivered, failed or clear, once the van has left. */
 router.post('/stops/:id/outcome', handle(async (req) => recordOutcome(req.params.id, { outcome: req.body?.outcome, note: req.body?.note }, actor(req))));
 
@@ -168,6 +174,9 @@ router.post('/:id/stops', handle(async (req) => {
   }, actor(req));
   return { change: { changeId: added.changeId, summary: added.summary }, stop_ids: added.stopIds, route: await loadRoute(req.params.id) };
 }));
+
+/** GET /api/van-routes/:id/labels?needed=1: every label for the van in loading order. needed=1 leaves out stops already labelled correctly. */
+router.get('/:id/labels', handle(async (req) => ({ stops: await labelsForRoute(req.params.id, ['1', 'true'].includes(String(req.query.needed))) })));
 
 /** POST /api/van-routes/:id/order: stop_ids sets the order; without it the shortest order is worked out. */
 router.post('/:id/order', handle(async (req) => {
