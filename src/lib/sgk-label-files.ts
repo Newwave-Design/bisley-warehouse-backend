@@ -165,3 +165,19 @@ export async function labelJobsForOrder(orderNo: string): Promise<string[]> {
   if (!row) return [];
   return row.zpl.filter((_job, index) => row.orders[index] === orderNo);
 }
+
+/** Label pages whose order number could not be read, by the day they were added. */
+export async function unassignedJobsByDay(): Promise<Map<string, string[]>> {
+  await ensureSgkLabelFiles();
+  const found = await query(`SELECT list_date, zpl, orders FROM sgk_label_files WHERE zpl IS NOT NULL ORDER BY uploaded_at ASC LIMIT 400`);
+  const days = new Map<string, string[]>();
+  for (const row of found.rows as { list_date: unknown; zpl: string[]; orders: string[] | null }[]) {
+    const orders = Array.isArray(row.orders) ? row.orders : [];
+    const date = dateOf(row.list_date);
+    row.zpl.forEach((job, index) => {
+      if (orders[index]) return;
+      days.set(date, [...(days.get(date) || []), job]);
+    });
+  }
+  return days;
+}

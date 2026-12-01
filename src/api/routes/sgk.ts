@@ -16,7 +16,7 @@ import { packagingText, packToUse, sgkCartonLabels, type CartonPackaging, type P
 import { attachPackaging } from '../../lib/pick-list-packaging.js';
 import { SGK_COLUMNS, sgkCsv, sgkDriverNotes, sgkItems, sgkRows, shopOrderNumber, sgkOrderNo, type SgkPiece, type SgkRow } from '../../lib/sgk.js';
 import { ensureDeliveryServiceColumns, setNextDay, setRoomOfChoice } from '../../lib/delivery-services.js';
-import { MAX_LABEL_PDF_BYTES, cleanFileName, cleanLabelUpload, deleteLabelFile, labelCountsByOrder, labelFilePdf, labelFileZpl, labelJobsForDay, labelJobsForOrder, labelPagesByDay, saveLabelZpl, labelFilesByDay, looksLikePdf, saveLabelFile } from '../../lib/sgk-label-files.js';
+import { MAX_LABEL_PDF_BYTES, cleanFileName, cleanLabelUpload, deleteLabelFile, labelCountsByOrder, unassignedJobsByDay, labelFilePdf, labelFileZpl, labelJobsForDay, labelJobsForOrder, labelPagesByDay, saveLabelZpl, labelFilesByDay, looksLikePdf, saveLabelFile } from '../../lib/sgk-label-files.js';
 import { SgkMailError, batchFileName, batchesForDay, csvWeight, joinBatchCsvs, emailCsvToSgk, listDays, longDay, mailText, nextBatchNo, nextWorkingDay, resend, saveBatch, savedFile, sendCollectionForBatch } from '../../lib/sgk-mail.js';
 
 const router = express.Router();
@@ -601,20 +601,48 @@ router.get('/labels/:id/zpl', authMiddleware, async (req: AuthRequest, res: Resp
 });
 
 /**
+ * Labels forced onto an order when SGK's label page carries no order number we can read: on a day where exactly one sent
+ * order has no label of its own, the day's unreadable pages are that order's labels.
+ */
+async function forcedLabels(counts: Map<string, number>): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  const unassigned = await unassignedJobsByDay();
+  if (!unassigned.size) return out;
+  const sent = await query(
+    `SELECT DISTINCT cb.pick_list_id, pl.pick_list_number, to_char(cb.sent_at AT TIME ZONE 'Europe/London', 'YYYY-MM-DD') AS day
+       FROM collection_bookings cb JOIN pick_lists pl ON pl.id = cb.pick_list_id
+      WHERE cb.courier = 'SGK' AND cb.status <> 'cancelled' AND COALESCE(cb.direction, 'outbound') <> 'return'
+        AND cb.sent_at IS NOT NULL AND cb.sent_at > NOW() - INTERVAL '60 days'`,
+  );
+  const bare = new Map<string, string[]>();
+  for (const row of sent.rows as { pick_list_id: string; pick_list_number: string; day: string }[]) {
+    if (counts.get(sgkOrderNo(row.pick_list_number || ''))) continue;
+    bare.set(row.day, [...(bare.get(row.day) || []), row.pick_list_id]);
+  }
+  for (const [day, lists] of bare) {
+    const jobs = unassigned.get(day);
+    if (lists.length === 1 && jobs?.length) out.set(lists[0], jobs);
+  }
+  return out;
+}
+
+/**
  * GET /api/sgk/order-labels: for the handheld's SGK tab. { labels: { [pickListId]: number of SGK labels ready to print }, days: { [YYYY-MM-DD]: labels
  * ready for the whole day } } for SGK orders from the last 60 days that have a label page in a stored PDF.
  */
 router.get('/order-labels', authMiddleware, async (_req: AuthRequest, res: Response) => {
   try {
     const [counts, days] = await Promise.all([labelCountsByOrder(), labelPagesByDay()]);
-    if (!counts.size) return res.json({ labels: {}, days });
+    const forced = await forcedLabels(counts);
+    const labels: Record<string, number> = {};
+    for (const [id, jobs] of forced) labels[id] = jobs.length;
+    if (!counts.size) return res.json({ labels, days });
     const lists = await query(
       `SELECT DISTINCT cb.pick_list_id, pl.pick_list_number
          FROM collection_bookings cb JOIN pick_lists pl ON pl.id = cb.pick_list_id
         WHERE cb.courier = 'SGK' AND cb.status <> 'cancelled' AND COALESCE(cb.direction, 'outbound') <> 'return'
           AND (cb.sent_at IS NULL OR cb.sent_at > NOW() - INTERVAL '60 days')`,
     );
-    const labels: Record<string, number> = {};
     for (const row of lists.rows as { pick_list_id: string; pick_list_number: string }[]) {
       const count = counts.get(sgkOrderNo(row.pick_list_number || ''));
       if (count) labels[row.pick_list_id] = count;
@@ -634,7 +662,8 @@ router.get('/order-labels/:pickListId', authMiddleware, async (req: AuthRequest,
     const found = await query(`SELECT pick_list_number FROM pick_lists WHERE id = $1`, [pickListId]);
     if (!found.rows[0]) return res.status(404).json({ error: 'Order not found' });
     const orderNo = sgkOrderNo(found.rows[0].pick_list_number || '');
-    const jobs = orderNo ? await labelJobsForOrder(orderNo) : [];
+    let jobs = orderNo ? await labelJobsForOrder(orderNo) : [];
+    if (!jobs.length) jobs = (await forcedLabels(await labelCountsByOrder())).get(pickListId) || [];
     return jobs.length ? res.json({ orderNo, jobs }) : res.status(404).json({ error: 'SGK has not sent labels for this order yet' });
   } catch (error) {
     console.error('SGK order labels read failed', error instanceof Error ? error.message : 'failed');
