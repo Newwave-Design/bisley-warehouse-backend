@@ -11,6 +11,7 @@ export function ensureDeliveryServiceColumns(): Promise<void> {
   if (!ready) {
     ready = query(`ALTER TABLE pick_lists ADD COLUMN IF NOT EXISTS room_of_choice BOOLEAN NOT NULL DEFAULT false`)
       .then(() => query(`ALTER TABLE pick_lists ADD COLUMN IF NOT EXISTS white_glove BOOLEAN NOT NULL DEFAULT false`))
+      .then(() => query(`ALTER TABLE pick_lists ADD COLUMN IF NOT EXISTS next_day BOOLEAN NOT NULL DEFAULT false`))
       .then(() => undefined)
       .catch((error) => {
         ready = null;
@@ -47,4 +48,11 @@ export async function setRoomOfChoice(pickListId: string, on: boolean): Promise<
     [pickListId, on],
   );
   return result.rows[0] ? Boolean(result.rows[0].room_of_choice) : null;
+}
+
+/** Marks the order as wanted on the next working day, or clears it. Null when the order does not exist. */
+export async function setNextDay(pickListId: string, on: boolean): Promise<boolean | null> {
+  await ensureDeliveryServiceColumns();
+  const result = await query(`UPDATE pick_lists SET next_day = $2, updated_at = NOW() WHERE id = $1 RETURNING next_day`, [pickListId, on]);
+  return result.rows[0] ? Boolean(result.rows[0].next_day) : null;
 }

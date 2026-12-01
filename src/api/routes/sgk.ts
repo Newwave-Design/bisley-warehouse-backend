@@ -8,16 +8,16 @@ import express, { Response } from 'express';
 import * as XLSX from 'xlsx';
 import { authMiddleware, AuthRequest } from '../../middleware/auth.js';
 import { query } from '../../db/index.js';
-import { actorName, shipBookedPickList } from '../../lib/pick-list-events.js';
+import { actorName, recordPickListEvents, shipBookedPickList } from '../../lib/pick-list-events.js';
 import { fulfillPickListInMedusa } from '../../lib/medusa-fulfillment.js';
 import { takeStockForBookedCollection } from '../../lib/collection-stock.js';
 import { shipCollectionsDueToday } from '../../lib/ship-todays-collections.js';
 import { packagingText, packToUse, sgkCartonLabels, type CartonPackaging, type PackOption } from '../../lib/sgk-label.js';
 import { attachPackaging } from '../../lib/pick-list-packaging.js';
 import { SGK_COLUMNS, sgkCsv, sgkDriverNotes, sgkItems, sgkRows, shopOrderNumber, sgkOrderNo, type SgkPiece, type SgkRow } from '../../lib/sgk.js';
-import { ensureDeliveryServiceColumns } from '../../lib/delivery-services.js';
+import { ensureDeliveryServiceColumns, setNextDay, setRoomOfChoice } from '../../lib/delivery-services.js';
 import { MAX_LABEL_PDF_BYTES, cleanFileName, cleanLabelUpload, deleteLabelFile, labelCountsByOrder, labelFilePdf, labelFileZpl, labelJobsForDay, labelJobsForOrder, labelPagesByDay, saveLabelZpl, labelFilesByDay, looksLikePdf, saveLabelFile } from '../../lib/sgk-label-files.js';
-import { SgkMailError, batchFileName, csvWeight, emailCsvToSgk, listDays, longDay, mailText, nextBatchNo, nextWorkingDay, resend, saveBatch, savedFile, sendCollectionForBatch } from '../../lib/sgk-mail.js';
+import { SgkMailError, batchFileName, batchesForDay, csvWeight, joinBatchCsvs, emailCsvToSgk, listDays, longDay, mailText, nextBatchNo, nextWorkingDay, resend, saveBatch, savedFile, sendCollectionForBatch } from '../../lib/sgk-mail.js';
 
 const router = express.Router();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -41,6 +41,7 @@ type Consignment = {
   postcode: string;
   driverNotes: string;
   roomOfChoice: boolean;
+  nextDay: boolean;
   bookingIds: string[];
   pieces: SgkPiece[];
   items: { code: string; desc: string; qty: number; weightKg: string; thumbnail?: string | null }[];
@@ -62,7 +63,7 @@ async function loadConsignments(filter: { view?: string; pickListIds?: string[] 
   }
   const result = await query(
     `SELECT cb.id, cb.pick_list_id, cb.apc_order_number AS batch, cb.pieces, cb.driver_notes, cb.created_at, cb.sent_at, cb.collection_date,
-            pl.pick_list_number, pl.customer_name, pl.customer_email, pl.shipping_address, COALESCE(pl.room_of_choice, false) AS room_of_choice,
+            pl.pick_list_number, pl.customer_name, pl.customer_email, pl.shipping_address, COALESCE(pl.room_of_choice, false) AS room_of_choice, COALESCE(pl.next_day, false) AS next_day,
             COALESCE((SELECT parent.created_at FROM pick_lists parent WHERE parent.id = pl.parent_pick_list_id), pl.created_at) AS order_date
        FROM collection_bookings cb
        JOIN pick_lists pl ON pl.id = cb.pick_list_id
@@ -91,6 +92,7 @@ async function loadConsignments(filter: { view?: string; pickListIds?: string[] 
         postcode: String(address.postal_code || '').toUpperCase(),
         driverNotes: '',
         roomOfChoice: Boolean(row.room_of_choice),
+        nextDay: Boolean(row.next_day),
         bookingIds: [],
         pieces: [],
         items: [],
@@ -255,13 +257,15 @@ export async function sgkLabelsForBooking(bookingId: string): Promise<{ tracking
     lines,
     postcode: group.postcode,
     // The delivery service the driver needs (hallway, or room of choice when upgraded), then any note for the order
-    driverNotes: sgkDriverNotes(group.driverNotes, { roomOfChoice: group.roomOfChoice }),
+    driverNotes: sgkDriverNotes(group.driverNotes, { roomOfChoice: group.roomOfChoice, nextDay: group.nextDay }),
     cartons: group.pieces.map((piece, index) => ({ title: String(piece.title || ''), sku: skus[index], pack: packBySku.get(skus[index].toUpperCase()) || '' })),
   });
   return jobs.map((job, index) => ({ trackingNumber: `${group.orderNo}-${index + 1}`, format: 'ZPL', content: Buffer.from(job, 'latin1').toString('base64') }));
 }
 
-function exportRows(consignments: Consignment[]): SgkRow[] {
+/** Order_Date is the day the list is for: today unless a day is given (YYYY-MM-DD). */
+function exportRows(consignments: Consignment[], day?: string): SgkRow[] {
+  const exportedAt = day ? new Date(`${day}T12:00:00Z`) : new Date();
   return consignments.flatMap((consignment) => sgkRows({
     pickListNumber: consignment.pickListNumber,
     orderDate: consignment.orderDate,
@@ -271,8 +275,9 @@ function exportRows(consignments: Consignment[]): SgkRow[] {
     shippingAddress: consignment.address,
     driverNotes: consignment.driverNotes,
     roomOfChoice: consignment.roomOfChoice,
+    nextDay: consignment.nextDay,
     pieces: consignment.pieces,
-  }));
+  }, exportedAt));
 }
 
 function stamp(): string {
@@ -360,62 +365,124 @@ async function finishSent(done: string[], actor: string, userId: string): Promis
   void shipCollectionsDueToday().catch(() => undefined);
 }
 
+/**
+ * Puts orders on a day's list. The day's CSV is re-done to include them: a new list is saved under that day, and the
+ * day is the CSV of all its lists together. With email the full day's CSV goes to SGK (and a collection request for the
+ * new orders); without it the list is only saved. Queued orders are marked sent and ship; orders already marked sent
+ * (and not on any list) are only added to the day.
+ */
+async function addToDay(input: { pickListIds: string[]; date: string; email: boolean; by: string }) {
+  const { date, email, by } = input;
+  const batchNo = await nextBatchNo(date);
+  const found = await loadConsignments({ view: 'all', pickListIds: input.pickListIds });
+  const onLists = await query(`SELECT DISTINCT unnest(pick_list_ids)::text AS id FROM sgk_sends`);
+  const taken = new Set((onLists.rows as { id: string }[]).map((row) => row.id));
+  const consignments = found.filter((consignment) => !taken.has(consignment.pickListId));
+  if (!consignments.length) throw new SgkMailError(found.length ? 409 : 404, found.length ? 'Those orders are already on a saved list' : 'Nothing in the SGK queue to send');
+  const missing = consignments.filter((consignment) => !consignment.orderNo);
+  if (missing.length) throw new SgkMailError(409, `Order ${missing[0].customerName || missing[0].pickListNumber} has no order number SGK can use`);
+  const csv = sgkCsv(exportRows(consignments, date));
+  const orders = consignments.length;
+  const collectionOn = nextWorkingDay(date);
+  const weight = csvWeight(csv);
+  const sentIds = consignments.map((consignment) => consignment.pickListId);
+  let to: string | null = null;
+  let providerId = '';
+  let subject = `Marked sent to SGK, ${longDay(date)}${batchNo > 1 ? ` (list ${batchNo})` : ''}`;
+  if (email) {
+    const earlier = batchNo > 1 ? await batchesForDay(date) : [];
+    const fullCsv = earlier.length ? joinBatchCsvs([...earlier.map((batch) => batch.csv), csv]) : csv;
+    const total = earlier.reduce((sum, batch) => sum + Number(batch.order_count), 0) + orders;
+    subject = earlier.length ? `Bisley orders for SGK, ${longDay(date)}: updated full list` : `Bisley orders for SGK, ${longDay(date)}`;
+    const sent = await emailCsvToSgk({ subject, text: mailText({ date, orders: total, kind: earlier.length ? 'updated' : 'first' }), filename: batchFileName(date, null), csv: fullCsv });
+    to = sent.to;
+    providerId = sent.id;
+  }
+  // The list is saved before anything else can fail.
+  const sendId = await saveBatch({ date, batchNo, csv, orders, pickListIds: sentIds, recipient: to || 'Not emailed', subject, by, providerId, collectionOn, kg: weight.kg, unweighed: weight.unweighed, emailed: email });
+  const collection = email ? await sendCollectionForBatch({ sendId, date, by, request: { date, orders, kg: weight.kg, unweighed: weight.unweighed, collectionOn, kind: batchNo > 1 ? 'more' : 'new' } }) : null;
+  const done = await markQueuedSent(sentIds, date);
+  return { done, orders, date, batchNo, to, collection, collectionOn, weightKg: weight.kg };
+}
+
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
+function dayFrom(value: unknown): string {
+  const date = String(value || '').trim();
+  return DAY.test(date) ? date : stamp();
+}
+
 /**
- * POST /api/sgk/mark-sent: { pickListIds, collectionDate? }.
- * SGK has the orders, so each one ships the way a booked APC or DX collection does: the order moves to Shipped,
- * the picked stock leaves the warehouse, and the shop order is fulfilled.
+ * POST /api/sgk/mark-sent: { pickListIds, date? }. The day defaults to today.
+ * SGK has the orders, so each queued one ships the way a booked APC or DX collection does: the order moves to Shipped,
+ * the picked stock leaves the warehouse, and the shop order is fulfilled. The day's saved CSV is re-done to include them.
  */
 router.post('/mark-sent', authMiddleware, async (req: AuthRequest, res: Response) => {
   const pickListIds = ids(req.body?.pickListIds);
   if (!pickListIds.length) return res.status(400).json({ error: 'Choose at least one order' });
-  const date = String(req.body?.collectionDate || '').trim();
-  const collectionDate = DAY.test(date) ? date : stamp();
   try {
-    const done = await markQueuedSent(pickListIds, collectionDate);
-    res.json({ sent: done.length, pickListIds: done });
-    await finishSent(done, actorName(req.user), String(req.user?.id || ''));
+    const by = actorName(req.user);
+    const result = await addToDay({ pickListIds, date: dayFrom(req.body?.date ?? req.body?.collectionDate), email: false, by });
+    res.json({ sent: result.done.length, added: result.orders, date: result.date, batchNo: result.batchNo, pickListIds: result.done });
+    await finishSent(result.done, by, String(req.user?.id || ''));
   } catch (error) {
+    if (error instanceof SgkMailError) return res.status(error.status).json({ error: error.message });
     console.error('SGK mark sent failed', error instanceof Error ? error.message : 'query failed');
     if (!res.headersSent) res.status(500).json({ error: 'Could not mark the orders as sent' });
   }
 });
 
 /**
- * POST /api/sgk/email: { pickListIds? }. Emails the queued orders (the chosen ones, or the whole queue) to SGK operations as a
- * CSV and a collection request to SGK collections (4pm the next working day, tail lift, the CSV's total weight),
- * saves the list as it was sent under today's date, and marks the orders sent. A second send on the same day is another
- * list on that day. If the email does not go, nothing is saved and nothing is marked sent.
+ * POST /api/sgk/email: { pickListIds?, date? }. Emails the chosen queued orders (or the whole queue) to SGK operations as a
+ * CSV and a collection request to SGK collections (4pm the next working day after the day, tail lift), saves the list under
+ * the day (today unless a day is given), and marks the orders sent. When the day already has a list, the day's whole CSV is
+ * re-done and sent. If the email does not go, nothing is saved and nothing is marked sent.
  */
 router.post('/email', authMiddleware, async (req: AuthRequest, res: Response) => {
-  const pickListIds = ids(req.body?.pickListIds);
+  let pickListIds = ids(req.body?.pickListIds);
   try {
-    const consignments = await loadConsignments({ view: 'queued', pickListIds });
-    if (!consignments.length) return res.status(404).json({ error: 'Nothing in the SGK queue to send' });
-    const missing = consignments.filter((consignment) => !consignment.orderNo);
-    if (missing.length) return res.status(409).json({ error: `Order ${missing[0].customerName || missing[0].pickListNumber} has no order number SGK can use` });
-    const date = stamp();
-    const batchNo = await nextBatchNo(date);
-    const csv = sgkCsv(exportRows(consignments));
-    const orders = consignments.length;
-    const subject = `Bisley orders for SGK, ${longDay(date)}${batchNo > 1 ? ` (list ${batchNo}, added to the day)` : ''}`;
-    // Collection is 4pm the next working day. The weight is what the CSV says, line by line.
-    const collectionOn = nextWorkingDay(date);
-    const weight = csvWeight(csv);
-    const sent = await emailCsvToSgk({ subject, text: mailText({ date, orders, kind: batchNo > 1 ? 'more' : 'first' }), filename: batchFileName(date, batchNo), csv });
+    if (!pickListIds.length) pickListIds = (await loadConsignments({ view: 'queued' })).map((consignment) => consignment.pickListId);
     const by = actorName(req.user);
-    const sentIds = consignments.map((consignment) => consignment.pickListId);
-    // The email is out, so the list is saved before anything else can fail.
-    const sendId = await saveBatch({ date, batchNo, csv, orders, pickListIds: sentIds, recipient: sent.to, subject, by, providerId: sent.id, collectionOn, kg: weight.kg, unweighed: weight.unweighed });
-    const collection = await sendCollectionForBatch({ sendId, date, by, request: { date, orders, kg: weight.kg, unweighed: weight.unweighed, collectionOn, kind: batchNo > 1 ? 'more' : 'new' } });
-    const done = await markQueuedSent(sentIds, date);
-    res.json({ sent: done.length, orders, date, batchNo, to: sent.to, collectionsTo: collection.ok ? collection.to : null, collectionError: collection.ok ? null : collection.error, collectionOn, weightKg: weight.kg });
-    await finishSent(done, by, String(req.user?.id || ''));
+    const result = await addToDay({ pickListIds, date: dayFrom(req.body?.date), email: true, by });
+    const { collection } = result;
+    res.json({ sent: result.done.length, orders: result.orders, date: result.date, batchNo: result.batchNo, to: result.to, collectionsTo: collection?.ok ? collection.to : null, collectionError: collection && !collection.ok ? collection.error : null, collectionOn: result.collectionOn, weightKg: result.weightKg });
+    await finishSent(result.done, by, String(req.user?.id || ''));
   } catch (error) {
     if (error instanceof SgkMailError) return res.status(error.status).json({ error: error.message });
     console.error('SGK email failed', error instanceof Error ? error.message : 'failed');
     if (!res.headersSent) res.status(500).json({ error: 'Could not email the list to SGK' });
+  }
+});
+
+/**
+ * PATCH /api/sgk/service: { pickListId, roomOfChoice?, nextDay? }. The delivery service for an order: hallway delivery
+ * (the default) or room of choice (turning it on removes hallway), and whether it is wanted next day.
+ */
+router.patch('/service', authMiddleware, async (req: AuthRequest, res: Response) => {
+  const pickListId = String(req.body?.pickListId || '').trim();
+  if (!UUID.test(pickListId)) return res.status(400).json({ error: 'Choose an order' });
+  const { roomOfChoice, nextDay } = req.body || {};
+  if (roomOfChoice !== undefined && typeof roomOfChoice !== 'boolean') return res.status(400).json({ error: 'Send roomOfChoice as true or false' });
+  if (nextDay !== undefined && typeof nextDay !== 'boolean') return res.status(400).json({ error: 'Send nextDay as true or false' });
+  if (roomOfChoice === undefined && nextDay === undefined) return res.status(400).json({ error: 'Nothing to change' });
+  try {
+    let room: boolean | null = null;
+    let next: boolean | null = null;
+    if (roomOfChoice !== undefined) {
+      room = await setRoomOfChoice(pickListId, roomOfChoice);
+      if (room === null) return res.status(404).json({ error: 'Order not found' });
+    }
+    if (nextDay !== undefined) {
+      next = await setNextDay(pickListId, nextDay);
+      if (next === null) return res.status(404).json({ error: 'Order not found' });
+    }
+    const actor = String(req.headers['x-actor'] || '').trim().slice(0, 120) || actorName(req.user);
+    const summary = [room === null ? '' : room ? 'Room of choice delivery' : 'Hallway delivery', next === null ? '' : next ? 'Next day' : 'Not next day'].filter(Boolean).join(', ');
+    await recordPickListEvents({ ids: [pickListId], actor, action: 'sgk-service', summary }).catch(() => undefined);
+    return res.json({ roomOfChoice: room, nextDay: next });
+  } catch (error) {
+    console.error('SGK service failed', error instanceof Error ? error.message : 'query failed');
+    return res.status(500).json({ error: 'Could not save the delivery service' });
   }
 });
 
