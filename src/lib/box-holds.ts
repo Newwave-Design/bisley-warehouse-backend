@@ -79,6 +79,8 @@ const DEMAND_PARTS = `
     WHERE NOT pl.is_sandbox AND NOT COALESCE(pli.is_sandbox, false)
       AND NOT pli.is_archived AND NOT COALESCE(pl.is_archived, false)
       AND NOT COALESCE(pl.is_return, false)
+      -- An order going on our own van without a carton needs no box. Read through to_jsonb so this holds before the column exists.
+      AND NOT COALESCE((to_jsonb(pl)->>'ships_unpackaged')::boolean, false)
       AND pl.status NOT IN ('DISPATCHED', 'CANCELLED')
       AND (pl.payment_status IN ('captured', 'partially_refunded') OR COALESCE(pl.purchase_order_number, '') <> '' OR pli.forced_at IS NOT NULL)
       AND pli.quantity_required > 0

@@ -8,6 +8,10 @@
 import { getPool, query } from '../db/index.js';
 import { ensureDeliveryServiceColumns } from './delivery-services.js';
 import { cleanPostcode, driveFactor, driveMatrix, ensureDriveTimeTables, estimateDrive, geocodePostcodes, type DriveMatrix, type DriveSource, type Place } from './drive-times.js';
+import { computeBoxHolds } from './box-holds.js';
+import { takeStockForShippedLists } from './collection-stock.js';
+import { fulfillPickListInMedusa } from './medusa-fulfillment.js';
+import { loadHoldups, type Holdup } from './order-holdup.js';
 import { recordPickListEvents } from './pick-list-events.js';
 import {
   HEAVY_KG, LUTON, addLoads, bestOrder, clockTime, fitInVan, loadOf, parseClock, planRoutes, quoteInsertion, routeTiming, unloadMinutes,
@@ -83,6 +87,16 @@ export function ensureVanRoutes(): Promise<void> {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )`);
       await query(`CREATE INDEX IF NOT EXISTS van_stop_contacts_stop_idx ON van_stop_contacts (stop_id, created_at)`);
+      // A van load goes out as it is, with no carton, unless the stop says otherwise.
+      await query(`ALTER TABLE van_route_stops ADD COLUMN IF NOT EXISTS unpackaged BOOLEAN NOT NULL DEFAULT true`);
+      await query(`ALTER TABLE van_route_stops ADD COLUMN IF NOT EXISTS outcome VARCHAR(12)`);
+      await query(`ALTER TABLE van_route_stops ADD COLUMN IF NOT EXISTS outcome_note TEXT`);
+      await query(`ALTER TABLE van_route_stops ADD COLUMN IF NOT EXISTS outcome_at TIMESTAMPTZ`);
+      await query(`ALTER TABLE van_routes ADD COLUMN IF NOT EXISTS departed_at TIMESTAMPTZ`);
+      // What the van plan has written onto the order, so it can be taken back off. See syncOrders.
+      await query(`ALTER TABLE pick_lists ADD COLUMN IF NOT EXISTS ships_unpackaged BOOLEAN NOT NULL DEFAULT false`);
+      await query(`ALTER TABLE pick_lists ADD COLUMN IF NOT EXISTS van_delivery_set BOOLEAN NOT NULL DEFAULT false`);
+      await query(`ALTER TABLE pick_lists ADD COLUMN IF NOT EXISTS van_prior_delivery_on DATE`);
       await query(`CREATE TABLE IF NOT EXISTS van_plan_changes (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         seq BIGSERIAL,
@@ -147,6 +161,14 @@ interface Drop {
   load: Load;
   ranges: string[];
   bookedWith: string | null;
+  /** Where the order is in the warehouse, in words. */
+  stage: string;
+  /** Picked (or further on), so it can be loaded. */
+  picked: boolean;
+  /** A delivery day the customer or the desk chose before the van plan. Null when there is none. */
+  namedDelivery: string | null;
+  /** Tagged hallway or room of choice, which is otherwise SGK only. */
+  whiteGlove: boolean;
 }
 
 export interface StopView extends Drop {
@@ -157,6 +179,11 @@ export interface StopView extends Drop {
   located: boolean;
   unloadMinutes: number;
   unloadMinutesSet: boolean;
+  /** Goes on the van without a carton, so no box is held or used for it. */
+  unpackaged: boolean;
+  /** Set once the van is out: delivered, or failed (brought back). */
+  outcome: 'delivered' | 'failed' | null;
+  outcomeNote: string;
   notes: string;
   warnings: string[];
   contact: StopContact;
@@ -169,7 +196,9 @@ export interface RouteView {
   name: string;
   driverName: string;
   driverPhone: string;
-  status: 'PLANNED' | 'LOCKED' | 'DONE';
+  /** PLANNED can be changed. LOCKED is fixed. OUT has left the warehouse and its orders are shipped. DONE is finished. */
+  status: 'PLANNED' | 'LOCKED' | 'OUT' | 'DONE';
+  departedAt: string | null;
   startTime: string;
   shiftMinutes: number;
   breakMinutes: number;
@@ -189,6 +218,8 @@ export interface RouteView {
     overMinutes: number;
     spareMinutes: number;
     notTold: number;
+    /** Order stops not picked yet. */
+    notPicked: number;
   };
   warnings: string[];
   driveSource: DriveSource;
@@ -198,8 +229,14 @@ export interface RouteView {
 export interface Candidate extends Drop {
   pickListId: string;
   located: boolean;
-  /** Essentials, Plan Files or a tall Fern unit: the things the van is hired for. */
+  /** Essentials, Plan Files or a tall Fern unit, or an order with stock in that is only waiting for a box. */
   suggested: boolean;
+  /** Paid, not on hold, and its stock is in: it can be picked for a van. Packaging is not needed for the van. */
+  ready: boolean;
+  /** What it is waiting for, in words. Empty when ready. */
+  waitingOn: string[];
+  /** Stock is in but there is no box, tray or sleeve for it: it could go on the van as it is. */
+  noBox: boolean;
   unloadMinutes: number;
   createdAt: string | null;
   /** Minutes from the warehouse, one way. Null when the postcode cannot be found. */
@@ -234,12 +271,28 @@ function rangesOf(items: { title: string; handle: string; heightMm: number | nul
   return [...ranges];
 }
 
+const PICKED_STATUSES = ['PICKED', 'PACKING', 'PACKED', 'LABEL_PRINTED', 'DISPATCHED'];
+
+function stageWords(status: string, planned: boolean): string {
+  switch (status) {
+    case 'PENDING': return planned ? 'On the pick list' : 'Not on a pick list yet';
+    case 'IN_PROGRESS': return 'Being picked';
+    case 'PICKED': return 'Picked';
+    case 'PACKING': case 'PACKED': case 'LABEL_PRINTED': return 'Packed';
+    case 'DISPATCHED': return 'Shipped';
+    case 'CANCELLED': return 'Cancelled';
+    case 'AWAITING_STOCK': return 'Waiting for stock';
+    default: return status;
+  }
+}
+
 async function dropsForOrders(pickListIds: string[]): Promise<Map<string, Drop & { createdAt: string | null }>> {
   const drops = new Map<string, Drop & { createdAt: string | null }>();
   if (!pickListIds.length) return drops;
   const orders = await query(
     `SELECT pl.id, pl.pick_list_number, pl.status, pl.customer_name, pl.customer_email, pl.shipping_address, pl.created_at,
-            COALESCE(pl.room_of_choice, false) AS room_of_choice,
+            COALESCE(pl.room_of_choice, false) AS room_of_choice, COALESCE(pl.white_glove, false) AS white_glove, pl.planned_at,
+            to_char(CASE WHEN COALESCE(pl.van_delivery_set, false) THEN pl.van_prior_delivery_on ELSE pl.named_delivery_on END, 'YYYY-MM-DD') AS customer_named,
             (SELECT cb.courier FROM collection_bookings cb
               WHERE cb.pick_list_id = pl.id AND cb.status <> 'cancelled' AND COALESCE(cb.direction, 'outbound') <> 'return' LIMIT 1) AS booked_with
        FROM pick_lists pl WHERE pl.id = ANY($1::uuid[])`,
@@ -258,6 +311,7 @@ async function dropsForOrders(pickListIds: string[]): Promise<Map<string, Drop &
            FROM wms_products p WHERE upper(p.variant_sku) = upper(pli.product_sku) LIMIT 1
        ) wp ON true
       WHERE pli.pick_list_id = ANY($1::uuid[]) AND COALESCE(pli.is_archived, false) = false
+        AND pli.quantity_required > 0 AND pli.product_sku NOT ILIKE '%SAMPLE%'
       ORDER BY pli.pick_list_id, pli.line_number`,
     [pickListIds],
   );
@@ -296,6 +350,10 @@ async function dropsForOrders(pickListIds: string[]): Promise<Map<string, Drop &
       load: loadOf(loadItems),
       ranges: rangesOf(forRanges),
       bookedWith: row.booked_with ? text(row.booked_with) : null,
+      stage: stageWords(text(row.status), Boolean(row.planned_at)),
+      picked: PICKED_STATUSES.includes(text(row.status)),
+      namedDelivery: row.customer_named || null,
+      whiteGlove: Boolean(row.white_glove) || Boolean(row.room_of_choice),
       createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
     });
   }
@@ -356,6 +414,10 @@ function dropForCustom(custom: any): Drop {
     load: loadOf(loadItems),
     ranges: [],
     bookedWith: null,
+    stage: 'Loose load',
+    picked: true,
+    namedDelivery: null,
+    whiteGlove: false,
   };
 }
 
@@ -417,6 +479,7 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
   const dropOf = (row: any): Drop => (row.pick_list_id ? drops.get(row.pick_list_id) : null) || (row.custom ? dropForCustom(row.custom) : {
     pickListId: row.pick_list_id, pickListNumber: '', orderStatus: 'MISSING', customerName: 'Order no longer exists', email: '', phone: '',
     addressLines: [], postcode: '', roomOfChoice: false, items: [], load: loadOf([]), ranges: [], bookedWith: null,
+    stage: 'Missing', picked: false, namedDelivery: null, whiteGlove: false,
   });
   const allDrops = new Map<string, Drop>((stops.rows as any[]).map((row) => [row.id, dropOf(row)]));
   const places = await geocodePostcodes([...allDrops.values()].map((drop) => drop.postcode));
@@ -440,11 +503,14 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
       const contact = contactState(contacts.get(stop.id) || [], date);
       const warnings: string[] = [];
       if (!point) warnings.push(drop.postcode ? `Postcode ${drop.postcode} could not be found, so this stop has no drive time` : 'No postcode, so this stop has no drive time');
-      if (drop.orderStatus === 'DISPATCHED') warnings.push('This order is already marked shipped');
+      const out = row.status === 'OUT' || row.status === 'DONE';
+      if (drop.orderStatus === 'DISPATCHED' && !out) warnings.push('This order is already marked shipped');
+      if (drop.namedDelivery && drop.namedDelivery !== date) warnings.push(`A delivery day of ${drop.namedDelivery} was set on this order before it went on the van`);
       if (drop.orderStatus === 'CANCELLED') warnings.push('This order has been cancelled');
       if (drop.orderStatus === 'AWAITING_STOCK') warnings.push('This order is waiting for stock');
       if (drop.orderStatus === 'MISSING') warnings.push('This order no longer exists');
       if (drop.bookedWith) warnings.push(`This order is also booked with ${drop.bookedWith}`);
+      if (stop.outcome === 'failed') warnings.push(`Not delivered${stop.outcome_note ? `: ${text(stop.outcome_note)}` : ''}. The order is still marked shipped`);
       if (drop.load.unknownPieces) warnings.push(`${drop.load.unknownPieces} item${drop.load.unknownPieces === 1 ? ' has' : 's have'} no weight or size on file, so a heavy item was assumed`);
       if (contact.status === 'retell') warnings.push(`Customer was told ${contact.toldDate}, and this van now runs on ${date}`);
       return {
@@ -456,6 +522,9 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
         located: Boolean(point),
         unloadMinutes: minutes,
         unloadMinutesSet: stop.unload_minutes != null,
+        unpackaged: stop.unpackaged !== false,
+        outcome: stop.outcome === 'delivered' || stop.outcome === 'failed' ? stop.outcome : null,
+        outcomeNote: text(stop.outcome_note),
         notes: text(stop.notes),
         warnings,
         contact,
@@ -487,6 +556,7 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
       driverName: text(row.driver_name),
       driverPhone: text(row.driver_phone),
       status: row.status,
+      departedAt: row.departed_at ? new Date(row.departed_at).toISOString() : null,
       startTime: text(row.start_time),
       shiftMinutes: shift.shiftMinutes,
       breakMinutes: shift.breakMinutes,
@@ -506,6 +576,7 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
         overMinutes: Math.round(timing.overMinutes),
         spareMinutes: Math.round(timing.spareMinutes),
         notTold,
+        notPicked: stopViews.filter((stop) => stop.kind === 'order' && !stop.picked).length,
       },
       warnings,
       driveSource: matrix.source,
@@ -532,30 +603,86 @@ export async function loadCandidates(filter: { all?: boolean; pickListIds?: stri
     `SELECT pl.id FROM pick_lists pl
       WHERE pl.status = ANY($1::text[])
         AND COALESCE(pl.is_return, false) = false
+        AND NOT COALESCE(pl.is_archived, false) AND NOT COALESCE(pl.is_sandbox, false)
         ${only}
         AND NOT EXISTS (SELECT 1 FROM collection_bookings cb WHERE cb.pick_list_id = pl.id AND cb.status <> 'cancelled' AND COALESCE(cb.direction, 'outbound') <> 'return')
         AND NOT EXISTS (SELECT 1 FROM van_route_stops s WHERE s.pick_list_id = pl.id)
       ORDER BY pl.created_at`,
     params,
   );
-  const drops = await dropsForOrders((found.rows as any[]).map((row) => row.id));
+  const ids = (found.rows as any[]).map((row) => row.id as string);
+  const [drops, holdups] = await Promise.all([
+    dropsForOrders(ids),
+    loadHoldups(ids).catch((error) => {
+      console.warn('Van candidates: hold-ups not read:', error instanceof Error ? error.message : error);
+      return {} as Record<string, Holdup>;
+    }),
+  ]);
+  const state = new Map(ids.map((id) => [id, readiness(holdups[id])] as const));
+  // Samples and empty orders never go on a van.
   let list = [...drops.values()].filter((drop) => drop.items.length > 0);
-  if (!filter.all && !filter.pickListIds) list = list.filter((drop) => drop.ranges.length > 0);
+  if (!filter.all && !filter.pickListIds) list = list.filter((drop) => drop.ranges.length > 0 || state.get(drop.pickListId!)?.noBox);
   const [places, depot] = await Promise.all([geocodePostcodes(list.map((drop) => drop.postcode)), depotPlace()]);
-  const located = list.filter((drop) => places.has(drop.postcode));
   // Estimates only here: this list can be long, and a road time is fetched once an order is tried on a van.
   const minutes = new Map<string, number>();
-  if (located.length) {
-    for (const drop of located) minutes.set(drop.pickListId!, Math.round((estimateDrive(depot, places.get(drop.postcode)!).seconds / 60) * driveFactor()));
+  for (const drop of list) {
+    const place = places.get(drop.postcode);
+    if (place) minutes.set(drop.pickListId!, Math.round((estimateDrive(depot, place).seconds / 60) * driveFactor()));
   }
-  return list.map((drop) => ({
-    ...drop,
-    pickListId: drop.pickListId!,
-    located: places.has(drop.postcode),
-    suggested: drop.ranges.length > 0,
-    unloadMinutes: unloadMinutes(drop.load, drop.roomOfChoice),
-    driveFromWarehouseMinutes: minutes.get(drop.pickListId!) ?? null,
-  }));
+  return list.map((drop) => {
+    const ready = state.get(drop.pickListId!) || readiness(undefined);
+    return {
+      ...drop,
+      pickListId: drop.pickListId!,
+      located: places.has(drop.postcode),
+      suggested: drop.ranges.length > 0 || ready.noBox,
+      ...ready,
+      unloadMinutes: unloadMinutes(drop.load, drop.roomOfChoice),
+      driveFromWarehouseMinutes: minutes.get(drop.pickListId!) ?? null,
+    };
+  });
+}
+
+/** Whether the warehouse could pick this order for a van. A missing box does not stop a van load. */
+export function readiness(holdup: Holdup | undefined): { ready: boolean; waitingOn: string[]; noBox: boolean } {
+  if (!holdup) return { ready: false, waitingOn: ['Not in the pick queue'], noBox: false };
+  const waitingOn: string[] = [];
+  let blocked = false;
+  let noBox = false;
+  for (const item of holdup.waiting_on) {
+    if (item.kind === 'payment') { waitingOn.push('Not paid yet'); blocked = true; }
+    else if (item.kind === 'on_hold') { waitingOn.push('On hold in the warehouse'); blocked = true; }
+    else if (item.kind === 'stock') { waitingOn.push(`Waiting for stock: ${item.sku} (${item.assigned} of ${item.need} in)`); blocked = true; }
+    else if (item.kind === 'packaging') noBox = true;
+  }
+  return { ready: !blocked, waitingOn, noBox: noBox && !blocked };
+}
+
+/**
+ * Writes the van plan onto the orders, and takes it back off orders no longer on a van. Run after every change and undo.
+ *  - The order's delivery day becomes the van's date, so Plan picks, the scanner and the desks hold it and then call it
+ *    for picking on the working day before, exactly as they do for a day the customer named. The day it had before is kept
+ *    and put back when it comes off the van.
+ *  - ships_unpackaged tells the box holds and box usage that this order needs no carton.
+ */
+export async function syncOrders(): Promise<void> {
+  const on = await query(
+    `UPDATE pick_lists pl
+        SET van_prior_delivery_on = CASE WHEN pl.van_delivery_set THEN pl.van_prior_delivery_on ELSE pl.named_delivery_on END,
+            van_delivery_set = true, named_delivery_on = r.route_date, ships_unpackaged = s.unpackaged, updated_at = NOW()
+       FROM van_route_stops s JOIN van_routes r ON r.id = s.route_id
+      WHERE s.pick_list_id = pl.id
+        AND (NOT pl.van_delivery_set OR pl.named_delivery_on IS DISTINCT FROM r.route_date OR pl.ships_unpackaged IS DISTINCT FROM s.unpackaged)
+      RETURNING pl.id`,
+  );
+  const off = await query(
+    `UPDATE pick_lists pl
+        SET named_delivery_on = pl.van_prior_delivery_on, van_prior_delivery_on = NULL, van_delivery_set = false, ships_unpackaged = false, updated_at = NOW()
+      WHERE pl.van_delivery_set AND NOT EXISTS (SELECT 1 FROM van_route_stops s WHERE s.pick_list_id = pl.id)
+      RETURNING pl.id`,
+  );
+  // Boxes held for an order that no longer needs one go to the next order, and the other way round.
+  if (on.rows.length || off.rows.length) void computeBoxHolds().catch((error) => console.warn('Box holds not recomputed after a van change:', error?.message || error));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -603,6 +730,7 @@ async function change(actor: string, summary: string, routeIds: string[], work: 
     );
     await client.query(`UPDATE van_routes SET updated_at = NOW() WHERE id = ANY($1::uuid[])`, [all]);
     await client.query('COMMIT');
+    await syncOrders().catch((error) => console.warn('Van plan not written onto the orders:', error?.message || error));
     return { changeId: saved.rows[0].id, summary: text };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
@@ -619,7 +747,9 @@ async function routeRow(client: PoolClient, id: string, opts: { forEdit?: boolea
   const row = result.rows[0];
   if (!row) throw new VanRouteError(404, 'No such route.');
   if (opts.forEdit && row.status !== 'PLANNED') {
-    throw new VanRouteError(409, `${row.name} on ${row.date_text} is ${row.status === 'DONE' ? 'finished' : 'locked'}. Unlock it before changing its stops.`);
+    throw new VanRouteError(409, row.status === 'LOCKED'
+      ? `${row.name} on ${row.date_text} is locked. Unlock it before changing its stops.`
+      : `${row.name} on ${row.date_text} has ${row.status === 'DONE' ? 'finished' : 'left the warehouse'}, so it cannot be changed.`);
   }
   return row;
 }
@@ -725,7 +855,7 @@ export async function updateRoute(id: string, input: RouteInput, actor: string):
     const row = await routeRow(client, id);
     const movesDay = fields.route_date && fields.route_date !== row.date_text;
     const altersPlan = movesDay || ['start_time', 'shift_minutes', 'break_minutes', 'load_length_mm', 'load_width_mm', 'load_height_mm', 'payload_kg'].some((column) => column in fields);
-    if (altersPlan && row.status !== 'PLANNED') throw new VanRouteError(409, `${row.name} is ${row.status === 'DONE' ? 'finished' : 'locked'}. Unlock it before changing its day, hours or van size.`);
+    if (altersPlan && row.status !== 'PLANNED') throw new VanRouteError(409, row.status === 'LOCKED' ? `${row.name} is locked. Unlock it before changing its day, hours or van size.` : `${row.name} has left the warehouse, so its day, hours and van size cannot be changed.`);
     await client.query(
       `UPDATE van_routes SET ${columns.map((column, i) => `${column} = $${i + 2}`).join(', ')} WHERE id = $1`,
       [id, ...columns.map((column) => fields[column])],
@@ -734,12 +864,12 @@ export async function updateRoute(id: string, input: RouteInput, actor: string):
   });
 }
 
-export async function setRouteStatus(id: string, status: 'PLANNED' | 'LOCKED' | 'DONE', actor: string): Promise<ChangeResult> {
+export async function setRouteStatus(id: string, status: 'PLANNED' | 'LOCKED', actor: string): Promise<ChangeResult> {
   return change(actor, 'Changed a van', [id], async (client) => {
     const row = await routeRow(client, id);
+    if (row.status === 'OUT' || row.status === 'DONE') throw new VanRouteError(409, `${row.name} has left the warehouse, so it cannot be ${status === 'LOCKED' ? 'locked' : 'unlocked'}.`);
     await client.query(`UPDATE van_routes SET status = $2 WHERE id = $1`, [id, status]);
-    const word = status === 'LOCKED' ? 'Locked' : status === 'DONE' ? 'Finished' : 'Unlocked';
-    return { summary: `${word} ${row.name} on ${longDate(row.date_text)}` };
+    return { summary: `${status === 'LOCKED' ? 'Locked' : 'Unlocked'} ${row.name} on ${longDate(row.date_text)}` };
   });
 }
 
@@ -912,7 +1042,7 @@ export async function moveStop(stopId: string, input: { routeId?: string; positi
   return result;
 }
 
-export async function updateStop(stopId: string, input: { unload_minutes?: unknown; notes?: unknown }, actor: string): Promise<ChangeResult> {
+export async function updateStop(stopId: string, input: { unload_minutes?: unknown; notes?: unknown; unpackaged?: unknown }, actor: string): Promise<ChangeResult> {
   if (!UUID.test(stopId)) throw new VanRouteError(404, 'No such stop.');
   const stop = await query(`SELECT route_id FROM van_route_stops WHERE id = $1`, [stopId]);
   if (!stop.rows[0]) throw new VanRouteError(404, 'No such stop.');
@@ -923,6 +1053,7 @@ export async function updateStop(stopId: string, input: { unload_minutes?: unkno
       await client.query(`UPDATE van_route_stops SET unload_minutes = $2 WHERE id = $1`, [stopId, value]);
     }
     if (input.notes !== undefined) await client.query(`UPDATE van_route_stops SET notes = $2 WHERE id = $1`, [stopId, text(input.notes) || null]);
+    if (input.unpackaged !== undefined) await client.query(`UPDATE van_route_stops SET unpackaged = $2 WHERE id = $1`, [stopId, Boolean(input.unpackaged)]);
   });
 }
 
@@ -997,6 +1128,8 @@ export async function undoChange(changeId: string | null, actor: string): Promis
     }
     const before = (row.before || {}) as Record<string, { route: Record<string, unknown>; stops: Record<string, unknown>[] } | null>;
     const ids = Object.keys(before);
+    const gone = await client.query(`SELECT name FROM van_routes WHERE id = ANY($1::uuid[]) AND status IN ('OUT', 'DONE')`, [ids]);
+    if (gone.rows.length) throw new VanRouteError(409, `${gone.rows[0].name} has left the warehouse, so changes to it can no longer be undone.`);
     await client.query(`DELETE FROM van_routes WHERE id = ANY($1::uuid[])`, [ids]);
     for (const id of ids) {
       const was = before[id];
@@ -1014,6 +1147,7 @@ export async function undoChange(changeId: string | null, actor: string): Promis
     }
     await client.query(`UPDATE van_plan_changes SET undone_at = NOW(), undone_by = $2 WHERE id = $1`, [row.id, actor]);
     await client.query('COMMIT');
+    await syncOrders().catch((error) => console.warn('Van plan not written onto the orders:', error?.message || error));
     return { undone: row.id, summary: row.summary };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
@@ -1118,6 +1252,9 @@ export async function quote(input: { pickListIds?: string[]; custom?: Record<str
     const result = quoteInsertion(problem.routes[0], points, problem.stops, problem.drive);
     const reasons = [...result.reasons];
     if (problem.unlocated.length) reasons.push('A postcode could not be found');
+    for (const extra of adding) {
+      if (extra.drop.namedDelivery && extra.drop.namedDelivery !== route.date) reasons.push(`${extra.drop.pickListNumber} has a delivery day of ${extra.drop.namedDelivery} set on it`);
+    }
     if (route.status !== 'PLANNED') reasons.push('This van is locked');
     const shift = problem.routes[0].shift;
     quotes.push({
@@ -1144,6 +1281,8 @@ export interface PlanInput {
   pickListIds?: string[];
   /** Also lift the stops already on these vans and place them afresh. Stops whose customer has been told a date stay put. */
   replan?: boolean;
+  /** Also place orders the warehouse cannot pick yet (not paid, on hold, waiting for stock). Default: ready orders only. */
+  includeWaiting?: boolean;
   dryRun?: boolean;
 }
 
@@ -1165,7 +1304,9 @@ export async function plan(input: PlanInput, actor: string): Promise<PlanOutcome
   const all = await loadRoutes(input.routeIds?.length ? { ids: input.routeIds } : { from: input.from || isoDate(new Date()), to: input.to });
   const routes = all.filter((route) => route.status === 'PLANNED');
   if (!routes.length) throw new VanRouteError(409, 'There is no unlocked van in that range to plan onto. Add a van first.');
-  const candidates = await loadCandidates(input.pickListIds ? { pickListIds: input.pickListIds } : {});
+  const everyCandidate = await loadCandidates(input.pickListIds ? { pickListIds: input.pickListIds } : {});
+  const candidates = everyCandidate.filter((candidate) => input.includeWaiting || candidate.ready);
+  const notReady = everyCandidate.filter((candidate) => !input.includeWaiting && !candidate.ready);
 
   // Stops already on the vans stay unless a replan was asked for, and even then a customer who has a date keeps it.
   const pinned = (stop: StopView) => !input.replan || stop.contact.status === 'told' || stop.contact.status === 'confirmed' || !stop.located;
@@ -1186,8 +1327,23 @@ export async function plan(input: PlanInput, actor: string): Promise<PlanOutcome
   const waiting = extras.map((extra) => rough.pointOf.get(extra.key)).filter((point): point is number => point != null);
   // Earliest day first, so the next van out is the fullest.
   const byDate = [...rough.routes].sort((a, b) => kept.find((route) => route.id === a.id)!.date.localeCompare(kept.find((route) => route.id === b.id)!.date));
-  const first = planRoutes(byDate, waiting, rough.stops, rough.drive);
+  // An order with a delivery day of its own only goes on a van that runs that day.
+  const named = new Map<number, string>();
+  for (const extra of extras) {
+    const point = rough.pointOf.get(extra.key);
+    if (point != null && extra.drop.namedDelivery) named.set(point, extra.drop.namedDelivery);
+  }
+  const dateOf = new Map(kept.map((route) => [route.id, route.date]));
+  const allowed = (point: number, routeId: string) => {
+    const day = named.get(point);
+    return day && day !== dateOf.get(routeId) ? `Delivery day ${day} is set on the order and no van with room runs that day` : null;
+  };
+  const first = planRoutes(byDate, waiting, rough.stops, rough.drive, allowed);
   const unplaced = new Map<string, string>(rough.unlocated.map((key) => [key, 'Postcode could not be found']));
+  for (const candidate of notReady) {
+    unplaced.set(candidate.pickListId, candidate.waitingOn[0] || 'Not ready to pick');
+    info.set(candidate.pickListId, { pickListId: candidate.pickListId, stopId: null, pickListNumber: candidate.pickListNumber, customerName: candidate.customerName, postcode: candidate.postcode });
+  }
   for (const entry of first.unplaced) unplaced.set(rough.stopOf.get(entry.point)!, entry.reason);
 
   // Now each van with road times: put it in order, and take off whatever makes the real day too long.
@@ -1318,6 +1474,98 @@ export async function stopsToTell(from?: string): Promise<{ route: Pick<RouteVie
   return routes.flatMap((route) => route.stops
     .filter((stop) => stop.contact.status === 'not_told' || stop.contact.status === 'retell')
     .map((stop) => ({ route: { id: route.id, date: route.date, name: route.name, status: route.status }, stop })));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The day itself: the van leaves, drops are made
+// ---------------------------------------------------------------------------------------------------------------------
+
+/**
+ * The van has left. Every order on it ships the way a collected SGK order does: it moves to Shipped, the picked stock
+ * leaves the warehouse, and the shop order is fulfilled. This cannot be undone.
+ * Refused while an order is not picked, unless `force` is set (that order still ships, with whatever was picked).
+ */
+export async function departRoute(id: string, input: { force?: boolean }, actor: string, userId: string): Promise<{ shipped: string[]; skipped: string[] }> {
+  const route = await loadRoute(id);
+  if (route.status === 'OUT' || route.status === 'DONE') throw new VanRouteError(409, `${route.name} has already left.`);
+  if (!route.stops.length) throw new VanRouteError(409, `${route.name} has no stops.`);
+  const orders = route.stops.filter((stop) => stop.kind === 'order' && stop.pickListId);
+  const open = orders.filter((stop) => OPEN_STATUSES.includes(String(stop.orderStatus)));
+  const unpicked = open.filter((stop) => !stop.picked);
+  if (unpicked.length && !input.force) {
+    throw new VanRouteError(409, `${unpicked.length === 1 ? 'One order is' : `${unpicked.length} orders are`} not picked yet: ${unpicked.map((stop) => stop.pickListNumber).join(', ')}. Pick ${unpicked.length === 1 ? 'it' : 'them'}, take ${unpicked.length === 1 ? 'it' : 'them'} off the van, or send force to ship anyway.`);
+  }
+  const done = await query(`UPDATE van_routes SET status = 'OUT', departed_at = NOW(), updated_at = NOW() WHERE id = $1 AND status IN ('PLANNED', 'LOCKED') RETURNING id`, [id]);
+  if (!done.rows.length) throw new VanRouteError(409, `${route.name} has already left.`);
+  const shipped = open.map((stop) => stop.pickListId!);
+  await recordPickListEvents({ ids: shipped, actor, action: 'status', summary: `Shipped on our van: ${route.name}, ${longDate(route.date)}`, status: 'DISPATCHED' });
+  for (const pickListId of shipped) {
+    await fulfillPickListInMedusa(pickListId).catch((error) => console.warn('Fulfilling the van order failed', error instanceof Error ? error.message : 'failed'));
+  }
+  await takeStockForShippedLists(shipped, userId).catch((error) => console.warn('Removing van stock failed', error instanceof Error ? error.message : 'failed'));
+  return { shipped, skipped: orders.filter((stop) => !open.includes(stop)).map((stop) => stop.pickListNumber) };
+}
+
+/** Records a drop as delivered or failed once the van is out. The van is finished when every stop has an outcome. */
+export async function recordOutcome(stopId: string, input: { outcome?: unknown; note?: unknown }, actor: string): Promise<{ stop: StopView; route: RouteView }> {
+  const outcome = text(input.outcome).toLowerCase();
+  if (outcome !== 'delivered' && outcome !== 'failed' && outcome !== 'clear') throw new VanRouteError(400, 'outcome must be delivered, failed or clear.');
+  const { stop, route } = await stopWithRoute(stopId);
+  if (route.status !== 'OUT' && route.status !== 'DONE') throw new VanRouteError(409, `${route.name} has not left yet. Mark the van as left first.`);
+  const value = outcome === 'clear' ? null : outcome;
+  await query(`UPDATE van_route_stops SET outcome = $2::text, outcome_note = $3::text, outcome_at = CASE WHEN $2::text IS NULL THEN NULL ELSE NOW() END WHERE id = $1`, [stopId, value, value ? text(input.note) || null : null]);
+  const left = await query(`SELECT COUNT(*)::int AS n FROM van_route_stops WHERE route_id = $1 AND outcome IS NULL`, [route.id]);
+  await query(`UPDATE van_routes SET status = $2::text, updated_at = NOW() WHERE id = $1`, [route.id, left.rows[0].n === 0 ? 'DONE' : 'OUT']);
+  if (stop.pickListId && value) {
+    await noteOnOrders([stop.pickListId], actor, value === 'delivered' ? `Delivered by our van (${route.name})` : `Van delivery failed${text(input.note) ? `: ${text(input.note)}` : ''}`);
+  }
+  return stopWithRoute(stopId);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// For the other screens
+// ---------------------------------------------------------------------------------------------------------------------
+
+export interface OrderOnVan {
+  pickListId: string;
+  stopId: string;
+  routeId: string;
+  date: string;
+  name: string;
+  status: RouteView['status'];
+  /** Place in the run, 1 is the first drop. */
+  drop: number;
+  told: StopContact['status'];
+  outcome: 'delivered' | 'failed' | null;
+}
+
+/** Which van each of these orders is on. With no ids: every order on a van that has not finished. Cheap: no drive times. */
+export async function ordersOnVans(pickListIds?: string[]): Promise<Record<string, OrderOnVan>> {
+  await ensureVanRoutes();
+  const ids = pickListIds?.filter((id) => UUID.test(id));
+  if (pickListIds && !ids?.length) return {};
+  const result = await query(
+    `SELECT s.id AS stop_id, s.pick_list_id, s.position, s.outcome, r.id AS route_id, r.name, r.status, to_char(r.route_date, 'YYYY-MM-DD') AS date
+       FROM van_route_stops s JOIN van_routes r ON r.id = s.route_id
+      WHERE s.pick_list_id IS NOT NULL AND ${ids ? 's.pick_list_id = ANY($1::uuid[])' : `r.status <> 'DONE'`}`,
+    ids ? [ids] : [],
+  );
+  const contacts = await contactsFor((result.rows as any[]).map((row) => row.stop_id));
+  const out: Record<string, OrderOnVan> = {};
+  for (const row of result.rows as any[]) {
+    out[row.pick_list_id] = {
+      pickListId: row.pick_list_id, stopId: row.stop_id, routeId: row.route_id, date: row.date, name: text(row.name), status: row.status,
+      drop: Number(row.position) + 1, told: contactState(contacts.get(row.stop_id) || [], row.date).status,
+      outcome: row.outcome === 'delivered' || row.outcome === 'failed' ? row.outcome : null,
+    };
+  }
+  return out;
+}
+
+/** For the menu badge: customers on a coming van who still need telling the date. */
+export async function toTellCount(): Promise<number> {
+  const map = await ordersOnVans();
+  return Object.values(map).filter((entry) => (entry.status === 'PLANNED' || entry.status === 'LOCKED') && (entry.told === 'not_told' || entry.told === 'retell')).length;
 }
 
 export { longDate };

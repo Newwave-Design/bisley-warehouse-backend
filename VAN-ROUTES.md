@@ -34,13 +34,16 @@ Send `requested_by` in the body to say who asked; the history then reads "Name (
 | `PATCH /:id` | Change any of those. Changing the date moves every stop to the new day |
 | `DELETE /:id` | Remove the van. Its orders go back to the candidates |
 | `POST /quote` | What adding `pick_list_ids` or a `custom` load would do to each van (`route_ids`, or `from`/`to`): fits or not and why, added minutes, spare minutes. Best first. **Changes nothing** |
-| `POST /plan` | Fill the unlocked vans (`route_ids`, or `from`/`to`). `pick_list_ids` limits what is placed (default: every suggested candidate). `replan: true` also lifts the stops already on those vans and places them afresh. `dry_run: true` shows the result without saving |
+| `POST /plan` | Fill the unlocked vans (`route_ids`, or `from`/`to`). `pick_list_ids` limits what is placed (default: every suggested candidate that is ready to pick; `include_waiting: true` for the rest too). `replan: true` also lifts the stops already on those vans and places them afresh. `dry_run: true` shows the result without saving |
 | `POST /:id/stops` | Add `pick_list_ids` and/or a `custom` load. Each goes where it adds the least driving, or at `position` (0 is first) |
 | `POST /:id/order` | `stop_ids` sets the order; with no body the shortest order is worked out |
 | `POST /stops/:id/move` | To another van (`route_id`) and/or place (`position`) |
-| `PATCH /stops/:id` | `unload_minutes` (null to work it out), `notes` |
+| `PATCH /stops/:id` | `unload_minutes` (null to work it out), `notes`, `unpackaged` |
 | `DELETE /stops/:id` | Take it off the van |
-| `POST /:id/lock`, `/unlock`, `/done` | A locked van cannot have its stops, day, hours or size changed, and the planner leaves it alone |
+| `POST /:id/lock`, `/unlock` | A locked van cannot have its stops, day, hours or size changed, and the planner leaves it alone |
+| `POST /:id/depart` | The van has left: its orders ship. `force` ships unpicked orders too. Cannot be undone |
+| `POST /stops/:id/outcome` | `delivered`, `failed` or `clear`, with a `note`, once the van has left |
+| `GET /orders`, `GET /count` | Which van an order is on; how many customers still need telling |
 | `GET /changes` | What has been done to the plan, newest first, with `canUndo` |
 | `POST /undo` | Undo the latest change |
 | `POST /changes/:id/undo` | Undo that change |
@@ -64,8 +67,21 @@ Every change (add a van, plan, add, move, remove, reorder, lock, change the date
 
 Each stop has `contact.status`: `not_told`, `told`, `confirmed`, or `retell` (they were given a date and the stop has since moved to another day). `told` and `confirmed` record the van's date at that moment. The date email is sent through Resend from `VAN_EMAIL_FROM` (else `RESEND_FROM_CONTACT`), reply-to `VAN_EMAIL_REPLY_TO`. Staging never emails a customer: it sends to `VAN_EMAIL_TEST_TO` or refuses.
 
+## How it joins the rest of the warehouse
+
+- **What can go on a van**: `GET /candidates` lists open, paid-or-not orders that are not booked with a carrier and not on a van, each with `ready` (paid, not on hold, stock assigned), `waitingOn` (why not), `stage`, `noBox` and `namedDelivery`. `POST /plan` only places `ready` orders unless `include_waiting` is set. Samples never go on a van.
+- **No carton**: a van stop is `unpackaged` by default. Its order is flagged `pick_lists.ships_unpackaged`, so it is not held up waiting for a box, no box is held for it, and none is taken off box stock when it ships. An order whose stock is in but whose box is not (`noBox`) is therefore offered for the van. Set `unpackaged: false` on the stop (`PATCH /stops/:id`) for one that is boxed.
+- **Delivery day**: while an order is on a van, its named delivery day (`pick_lists.named_delivery_on`) is the van's date. Plan picks, the scanner and the desks already hold an order for its named day and call it for picking on the working day before, so van orders are picked the day before the van with no other change. The day the order had before is kept and put back when it comes off the van. An order that already had a day of its own is only planned onto a van running that day; adding it to another day by hand is allowed and the stop warns.
+- **Order status for the desk and the bot**: `POST /api/pick-lists/holdup` returns `van: { date, name }` for an order on a van and its headline says so.
+- **Carriers**: `POST /api/apc/book` refuses an order that is on a van. An order booked with a carrier is not a candidate.
+- **The day**: `POST /:id/depart` when the van leaves. Every order on it moves to Shipped, its picked stock leaves the warehouse and the shop order is fulfilled, the same as a collected SGK order. It is refused while an order is not picked (`force: true` ships anyway) and it cannot be undone; nor can earlier changes to that van. Then `POST /stops/:id/outcome` with `delivered` or `failed` (and a `note`) per drop. The van is `DONE` when every drop has an outcome.
+- **Other screens**: `GET /orders?ids=` (or `POST /orders` with `ids`) says which van an order is on, its place in the run, and whether the customer has been told. `GET /count` is the number of customers still to tell.
+
+Route `status`: `PLANNED` (can be changed), `LOCKED` (fixed until unlocked), `OUT` (left the warehouse), `DONE`.
+
 ## What this does not do yet
 
-- Putting an order on a van does not book or ship it. The order stays in its pick status, and a stop warns if the order is later booked with a carrier, shipped or cancelled. Marking a van done does not mark its orders shipped.
-- Stock is not set aside by the van plan.
+- A failed drop stays marked shipped. Bringing it back into stock and rebooking it is done by hand.
+- No delivery proof (photo or signature) and no tracking link for the customer.
 - No time windows per customer: arrival times are where the stop falls in the run.
+- Returns are not collected by the van.

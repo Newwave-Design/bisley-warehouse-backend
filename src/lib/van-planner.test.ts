@@ -132,6 +132,17 @@ test('planning tops up a van that already has stops before starting an empty one
   assert.deepEqual(plan.orders.get('empty'), [])
 })
 
+test('planning keeps a drop off a van it is not allowed on', () => {
+  const drive = driveOn([[0, 0], [30, 0], [35, 0]])
+  const stops = new Map([stop(1), stop(2)])
+  const plan = planRoutes([
+    { id: 'mon', van: LUTON, shift: DEFAULT_SHIFT, order: [] },
+    { id: 'tue', van: LUTON, shift: DEFAULT_SHIFT, order: [] },
+  ], [1, 2], stops, drive, (point, routeId) => (point === 2 && routeId === 'mon' ? 'Customer named Tuesday' : null))
+  assert.equal(plan.placed.get(1), 'mon')
+  assert.equal(plan.placed.get(2), 'tue')
+})
+
 test('a quote says what a drop adds and changes nothing', () => {
   const drive = driveOn([[0, 0], [60, 0], [30, 0]])
   const stops = new Map([stop(1), stop(2)])

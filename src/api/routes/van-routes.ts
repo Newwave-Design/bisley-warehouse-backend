@@ -6,7 +6,7 @@ import express, { Response } from 'express';
 import { authMiddleware, AuthRequest } from '../../middleware/auth.js';
 import { actorName } from '../../lib/pick-list-events.js';
 import {
-  VanRouteError, addStops, cleanCustomStop, createRoute, deleteRoute, listChanges, loadCandidates, loadRoute, loadRoutes, moveStop,
+  VanRouteError, addStops, cleanCustomStop, createRoute, deleteRoute, departRoute, ordersOnVans, recordOutcome, toTellCount, listChanges, loadCandidates, loadRoute, loadRoutes, moveStop,
   plan, quote, recordContact, removeStop, reorderRoute, setRouteStatus, stopWithRoute, stopsToTell, undoChange, updateRoute, updateStop,
 } from '../../lib/van-routes.js';
 import { dateEmail, sendDateEmail } from '../../lib/van-mail.js';
@@ -55,6 +55,15 @@ router.get('/settings', handle(async () => ({
   drive_times: driveProvider(),
 })));
 
+/** GET /api/van-routes/orders?ids=a,b: which van each order is on. Without ids: every order on a van that has not finished. */
+router.get('/orders', handle(async (req) => ({ orders: await ordersOnVans(req.query.ids === undefined ? undefined : list(req.query.ids)) })));
+
+/** POST /api/van-routes/orders: the same for a long list of ids in the body. */
+router.post('/orders', handle(async (req) => ({ orders: await ordersOnVans(list(req.body?.ids)) })));
+
+/** GET /api/van-routes/count: customers on a coming van who still need telling the date. */
+router.get('/count', handle(async () => ({ to_tell: await toTellCount() })));
+
 /** GET /api/van-routes/candidates?all=1: orders that could go on a van. Without all=1, only Essentials, Plan Files and tall Fern. */
 router.get('/candidates', handle(async (req) => ({ candidates: await loadCandidates({ all: ['1', 'true'].includes(String(req.query.all)) }) })));
 
@@ -86,12 +95,13 @@ router.post('/plan', handle(async (req) => plan({
   to: day(req.body?.to),
   pickListIds: req.body?.pick_list_ids === undefined ? undefined : list(req.body.pick_list_ids),
   replan: Boolean(req.body?.replan),
+  includeWaiting: Boolean(req.body?.include_waiting),
   dryRun: Boolean(req.body?.dry_run),
 }, actor(req))));
 
-/** PATCH /api/van-routes/stops/:id: unload minutes and notes. */
+/** PATCH /api/van-routes/stops/:id: unload minutes, notes, and whether it goes without a carton. */
 router.patch('/stops/:id', handle(async (req) => {
-  const change = await updateStop(req.params.id, { unload_minutes: req.body?.unload_minutes, notes: req.body?.notes }, actor(req));
+  const change = await updateStop(req.params.id, { unload_minutes: req.body?.unload_minutes, notes: req.body?.notes, unpackaged: req.body?.unpackaged }, actor(req));
   return { change, ...(await stopWithRoute(req.params.id)) };
 }));
 
@@ -104,6 +114,9 @@ router.post('/stops/:id/move', handle(async (req) => {
 
 /** DELETE /api/van-routes/stops/:id: take it off the van. The order goes back to the candidates. */
 router.delete('/stops/:id', handle(async (req) => ({ change: await removeStop(req.params.id, actor(req)) })));
+
+/** POST /api/van-routes/stops/:id/outcome: delivered, failed or clear, once the van has left. */
+router.post('/stops/:id/outcome', handle(async (req) => recordOutcome(req.params.id, { outcome: req.body?.outcome, note: req.body?.note }, actor(req))));
 
 /** POST /api/van-routes/stops/:id/contact: record a call or an email about the date. */
 router.post('/stops/:id/contact', handle(async (req) => ({ stop: await recordContact(req.params.id, req.body || {}, actor(req)) })));
@@ -162,11 +175,17 @@ router.post('/:id/order', handle(async (req) => {
   return { change, route: await loadRoute(req.params.id) };
 }));
 
-for (const [path, status] of [['lock', 'LOCKED'], ['unlock', 'PLANNED'], ['done', 'DONE']] as const) {
+for (const [path, status] of [['lock', 'LOCKED'], ['unlock', 'PLANNED']] as const) {
   router.post(`/:id/${path}`, handle(async (req) => {
     const change = await setRouteStatus(req.params.id, status, actor(req));
     return { change, route: await loadRoute(req.params.id) };
   }));
 }
+
+/** POST /api/van-routes/:id/depart: the van has left. Its orders ship and stock leaves. Cannot be undone. `force` ships unpicked orders too. */
+router.post('/:id/depart', handle(async (req) => {
+  const result = await departRoute(req.params.id, { force: Boolean(req.body?.force) }, actor(req), String(req.user?.id || ''));
+  return { ...result, route: await loadRoute(req.params.id) };
+}));
 
 export default router;

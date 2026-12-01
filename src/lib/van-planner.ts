@@ -349,8 +349,15 @@ export interface PlanResult {
  * Fills the vans one at a time, so each day carries as much as it can.
  * An empty van is started with the delivery furthest from the warehouse, then takes whichever delivery adds the least
  * time, which pulls in the drops that lie along the way out and back. A van that already has stops is topped up first.
+ * `allowed` can keep a delivery off a van, for example when the customer named another day.
  */
-export function planRoutes(routes: PlanRoute[], unassigned: number[], stops: Map<number, PlanStop>, drive: Drive): PlanResult {
+export function planRoutes(
+  routes: PlanRoute[],
+  unassigned: number[],
+  stops: Map<number, PlanStop>,
+  drive: Drive,
+  allowed: (point: number, routeId: string) => string | null = () => null,
+): PlanResult {
   const orders = new Map<string, number[]>();
   const placed = new Map<number, string>();
   const waiting = new Set(unassigned);
@@ -363,6 +370,8 @@ export function planRoutes(routes: PlanRoute[], unassigned: number[], stops: Map
       // Furthest first: the far end of the run decides which way the van goes.
       const far = [...waiting].sort((a, b) => drive(0, b) - drive(0, a));
       for (const point of far) {
+        const refused = allowed(point, route.id);
+        if (refused) { lastReason.set(point, refused); continue; }
         const quote = quoteInsertion(current, [point], stops, drive);
         if (quote.fits) {
           current.order = [point];
@@ -377,6 +386,8 @@ export function planRoutes(routes: PlanRoute[], unassigned: number[], stops: Map
     while (filling && waiting.size) {
       let pick: { point: number; quote: Quote } | null = null;
       for (const point of waiting) {
+        const refused = allowed(point, route.id);
+        if (refused) { if (!lastReason.has(point)) lastReason.set(point, refused); continue; }
         const quote = quoteInsertion(current, [point], stops, drive);
         if (!quote.fits) { lastReason.set(point, quote.reasons[0]); continue; }
         if (!pick || quote.addedMinutes < pick.quote.addedMinutes) pick = { point, quote };
