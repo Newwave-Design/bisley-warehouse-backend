@@ -1531,7 +1531,8 @@ export async function recordContact(stopId: string, input: { method?: unknown; o
 /** Every stop on a coming van whose customer has no date, or has the wrong one. Soonest first. */
 export async function stopsToTell(from?: string): Promise<{ route: Pick<RouteView, 'id' | 'date' | 'name' | 'status'>; stop: StopView }[]> {
   const routes = await loadRoutes({ from: from || isoDate(new Date()) });
-  return routes.flatMap((route) => route.stops
+  // A van that has left is past telling anyone.
+  return routes.filter((route) => route.status === 'PLANNED' || route.status === 'LOCKED').flatMap((route) => route.stops
     .filter((stop) => stop.contact.status === 'not_told' || stop.contact.status === 'retell')
     .map((stop) => ({ route: { id: route.id, date: route.date, name: route.name, status: route.status }, stop })));
 }

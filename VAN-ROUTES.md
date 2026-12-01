@@ -100,6 +100,10 @@ The drop number is not on the label, because the order of a run changes on the d
 - **A drop that was not delivered**, or never reached, can be carried over to a van that has not left (`POST /stops/:id/move` with `route_id`). Its order is already shipped, so the next van does not ship it again; its customer shows as needing to be told the new day, and its labels as needing a reprint.
 - A delivered drop stays on its van. Nothing can be added to, or taken off, a van that is out.
 
+## The customer desk and the bot
+
+The customer desk has its own screen for the customer side (Van deliveries: who to tell, calls logged, the day emailed from the orders mailbox, moving a drop when the day does not suit). The Grok bot reaches all of this through the desk's `POST /api/bot` (`van.*`), which calls the API above with the shared internal token. `GET /to-tell` and `GET /count` only cover vans that have not left.
+
 ## What this does not do yet
 
 - A failed drop stays marked shipped. It can be carried over to another van; bringing it back into stock instead is done by hand.
