@@ -514,7 +514,8 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
     const van = vanOf(row);
     const shift = shiftOf(row);
     // Once the van is out, the times run from when it really left.
-    if (row.status === 'OUT' && row.departed_at) shift.startMinutes = londonMinutes(new Date(row.departed_at));
+    const left = (row.status === 'OUT' || row.status === 'DONE') && row.departed_at ? londonMinutes(new Date(row.departed_at)) : null;
+    if (left != null) shift.startMinutes = left;
     const mine = (stops.rows as any[]).filter((stop) => stop.route_id === row.id);
     const located = mine.filter((stop) => places.has(allDrops.get(stop.id)!.postcode));
     // Point 0 is the warehouse, then each stop that has a place on the map, in route order.
@@ -544,7 +545,7 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
       if (label?.stale && !stop.outcome) warnings.push(`Its labels say ${label.day}, ${label.van}${Number(was.pieces) !== drop.load.pieces ? `, ${was.pieces} pieces` : ''}. Print them again`);
       if (stop.outcome === 'failed') warnings.push(`Not delivered${stop.outcome_note ? `: ${text(stop.outcome_note)}` : ''}. The order is still marked shipped`);
       if (drop.load.unknownPieces) warnings.push(`${drop.load.unknownPieces} item${drop.load.unknownPieces === 1 ? ' has' : 's have'} no weight or size on file, so a heavy item was assumed`);
-      if (contact.status === 'retell') warnings.push(`Customer was told ${contact.toldDate}, and this van now runs on ${date}`);
+      if (contact.status === 'retell') warnings.push(`Customer was told ${longDate(contact.toldDate || '')}, and this van now runs on ${longDate(date)}`);
       return {
         ...drop,
         id: stop.id,
@@ -590,7 +591,8 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
       driverPhone: text(row.driver_phone),
       status: row.status,
       departedAt: row.departed_at ? new Date(row.departed_at).toISOString() : null,
-      startTime: text(row.start_time),
+      // The planned time until the van has gone, then the time it really left, so it agrees with the arrival times.
+      startTime: left != null ? clockTime(left) : text(row.start_time),
       shiftMinutes: shift.shiftMinutes,
       breakMinutes: shift.breakMinutes,
       van,

@@ -5,18 +5,19 @@
 import { VanRouteError, longDate, type RouteView, type StopView } from './van-routes.js';
 import { clockTime, parseClock } from './van-planner.js';
 
-/** A two hour window around the planned arrival, on the half hour: 10:40 is "between 10:00 and 12:00". */
-export function arrivalWindow(arrive: string | null | undefined): string {
+/** A two hour window around the planned arrival, on the half hour: 10:40 is "between 09:30 and 11:30". */
+export function arrivalWindow(arrive: string | null | undefined, leaves?: string | null): string {
   const minutes = parseClock(arrive);
   if (minutes == null) return '';
-  const from = Math.max(0, Math.floor((minutes - 45) / 30) * 30);
+  // Never earlier than the van leaves the warehouse.
+  const from = Math.max(parseClock(leaves) ?? 0, Math.floor((minutes - 45) / 30) * 30);
   return `between ${clockTime(from)} and ${clockTime(from + 120)}`;
 }
 
 export function dateEmail(stop: StopView, route: RouteView): { subject: string; text: string } {
   const [y, m, d] = route.date.split('-').map(Number);
   const day = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(Date.UTC(y, m - 1, d)));
-  const window = arrivalWindow(stop.timing?.arrive);
+  const window = arrivalWindow(stop.timing?.arrive, route.startTime);
   const first = stop.customerName.split(' ')[0] || 'there';
   const order = stop.pickListNumber ? ` (${stop.pickListNumber})` : '';
   const lines = [
