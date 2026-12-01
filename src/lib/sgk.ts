@@ -44,6 +44,8 @@ export interface SgkConsignment {
   driverNotes: string;
   /** Upgraded from hallway to room of choice on the customer desk. */
   roomOfChoice?: boolean;
+  /** Wanted on the next working day. */
+  nextDay?: boolean;
   orderType?: 'delivery' | 'pick up';
   pieces: SgkPiece[];
 }
@@ -138,6 +140,7 @@ export const SGK_DRIVER_NOTES = 'Hallway delivery';
 /** Extra delivery services an order can be tagged with. None are tagged yet, so every order is a hallway delivery. */
 export interface SgkServices {
   roomOfChoice?: boolean;
+  nextDay?: boolean;
   takePackagingAway?: boolean;
   packagingInspection?: boolean;
 }
@@ -148,6 +151,7 @@ export interface SgkServices {
  */
 export function sgkDriverNotes(own: unknown, services: SgkServices = {}): string {
   const parts = [services.roomOfChoice ? 'Room of choice' : SGK_DRIVER_NOTES];
+  if (services.nextDay) parts.push('next day');
   if (services.takePackagingAway) parts.push('take packaging away');
   if (services.packagingInspection) parts.push('packaging inspection');
   const standard = parts.join(', ');
@@ -180,8 +184,8 @@ export function sgkRows(consignment: SgkConsignment, exportedAt: Date = new Date
     Contact_Tel_Mob: phones.mobile,
     Contact_Email: text(consignment.email) || text(address.email),
     Order_Notes: '',
-    Driver_Notes: sgkDriverNotes(consignment.driverNotes, { roomOfChoice: !!consignment.roomOfChoice }),
-    Service_Lv: '',
+    Driver_Notes: sgkDriverNotes(consignment.driverNotes, { roomOfChoice: !!consignment.roomOfChoice, nextDay: !!consignment.nextDay }),
+    Service_Lv: consignment.nextDay ? 'Next day' : '',
     Assy_Time: '',
     Unload_Time: '',
     Delivery_Method: '',

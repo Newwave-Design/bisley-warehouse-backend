@@ -48,6 +48,7 @@ export function ensureSgkSendTables(): Promise<void> {
       .then(() => query(`ALTER TABLE sgk_sends ADD COLUMN IF NOT EXISTS weight_kg NUMERIC(10,1)`))
       .then(() => query(`ALTER TABLE sgk_sends ADD COLUMN IF NOT EXISTS unweighed_lines INTEGER NOT NULL DEFAULT 0`))
       .then(() => query(`ALTER TABLE sgk_sends ADD COLUMN IF NOT EXISTS collections_sent BOOLEAN NOT NULL DEFAULT false`))
+      .then(() => query(`ALTER TABLE sgk_sends ADD COLUMN IF NOT EXISTS emailed BOOLEAN NOT NULL DEFAULT true`))
       .then(() => query(`CREATE INDEX IF NOT EXISTS idx_sgk_sends_day ON sgk_sends (list_date, batch_no)`))
       .then(() => query(
         `CREATE TABLE IF NOT EXISTS sgk_mail_log (
@@ -254,8 +255,10 @@ export async function emailCollectionRequest(input: CollectionRequest): Promise<
   return { to, id };
 }
 
-export function mailText(input: { date: string; orders: number; kind: 'first' | 'more' | 'day' | 'batch' }): string {
-  const lead = input.kind === 'more'
+export function mailText(input: { date: string; orders: number; kind: 'first' | 'more' | 'day' | 'batch' | 'updated' }): string {
+  const lead = input.kind === 'updated'
+    ? `This is the updated full list for ${longDay(input.date)}, now including further orders. Orders you already have on it are not new.`
+    : input.kind === 'more'
     ? `Further Bisley orders for delivery, added to ${longDay(input.date)}.`
     : input.kind === 'day'
       ? `This is the full list for ${longDay(input.date)} sent again. Orders you already have on it are not new.`
@@ -291,14 +294,15 @@ export async function logMail(input: { date: string; sendId: string | null; kind
   ).catch((error) => console.warn('SGK mail log failed', error instanceof Error ? error.message : 'failed'));
 }
 
-export async function saveBatch(input: { date: string; batchNo: number; csv: string; orders: number; pickListIds: string[]; recipient: string; subject: string; by: string; providerId: string; collectionOn: string; kg: number; unweighed: number }): Promise<string> {
+export async function saveBatch(input: { date: string; batchNo: number; csv: string; orders: number; pickListIds: string[]; recipient: string; subject: string; by: string; providerId: string; collectionOn: string; kg: number; unweighed: number; emailed?: boolean }): Promise<string> {
   await ensureSgkSendTables();
   const saved = await query(
-    `INSERT INTO sgk_sends (list_date, batch_no, csv, order_count, pick_list_ids, recipient, subject, sent_by, collection_on, weight_kg, unweighed_lines)
-     VALUES ($1, $2, $3, $4, $5::uuid[], $6, $7, $8, $9, $10, $11) RETURNING id`,
-    [input.date, input.batchNo, input.csv, input.orders, input.pickListIds, input.recipient, input.subject, input.by, input.collectionOn, input.kg, input.unweighed],
+    `INSERT INTO sgk_sends (list_date, batch_no, csv, order_count, pick_list_ids, recipient, subject, sent_by, collection_on, weight_kg, unweighed_lines, emailed)
+     VALUES ($1, $2, $3, $4, $5::uuid[], $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
+    [input.date, input.batchNo, input.csv, input.orders, input.pickListIds, input.recipient, input.subject, input.by, input.collectionOn, input.kg, input.unweighed, input.emailed !== false],
   );
   const id = String(saved.rows[0].id);
+  if (input.emailed === false) return id;
   await logMail({ date: input.date, sendId: id, kind: 'send', recipient: input.recipient, subject: input.subject, by: input.by, ok: true, providerId: input.providerId });
   return id;
 }
@@ -322,14 +326,14 @@ export async function sendCollectionForBatch(input: { sendId: string; date: stri
 export type SgkDay = {
   date: string;
   orders: number;
-  batches: { id: string; pickListIds: string[]; batchNo: number; orders: number; sentAt: string; sentBy: string | null; recipient: string; resendCount: number; lastResentAt: string | null; collectionOn: string | null; weightKg: number | null; collectionsSent: boolean }[];
+  batches: { id: string; pickListIds: string[]; batchNo: number; orders: number; sentAt: string; sentBy: string | null; recipient: string; resendCount: number; lastResentAt: string | null; collectionOn: string | null; weightKg: number | null; collectionsSent: boolean; emailed: boolean }[];
 };
 
 /** Every day that has been sent, newest first, with its batches. The CSV itself stays out of the list. */
 export async function listDays(): Promise<SgkDay[]> {
   await ensureSgkSendTables();
   const found = await query(
-    `SELECT id, list_date, batch_no, order_count, pick_list_ids, recipient, sent_by, sent_at, resend_count, last_resent_at, collection_on, weight_kg, collections_sent
+    `SELECT id, list_date, batch_no, order_count, pick_list_ids, recipient, sent_by, sent_at, resend_count, last_resent_at, collection_on, weight_kg, collections_sent, emailed
        FROM sgk_sends ORDER BY list_date DESC, batch_no ASC LIMIT 800`,
   );
   const days = new Map<string, SgkDay>();
@@ -340,7 +344,7 @@ export async function listDays(): Promise<SgkDay[]> {
     day.batches.push({
       id: String(row.id), pickListIds: ((row.pick_list_ids || []) as unknown[]).map(String), batchNo: Number(row.batch_no), orders: Number(row.order_count), sentAt: new Date(row.sent_at).toISOString(),
       sentBy: row.sent_by || null, recipient: row.recipient, resendCount: Number(row.resend_count), lastResentAt: row.last_resent_at ? new Date(row.last_resent_at).toISOString() : null,
-      collectionOn: row.collection_on ? dateOf(row.collection_on) : null, weightKg: row.weight_kg == null ? null : Number(row.weight_kg), collectionsSent: Boolean(row.collections_sent),
+      collectionOn: row.collection_on ? dateOf(row.collection_on) : null, weightKg: row.weight_kg == null ? null : Number(row.weight_kg), collectionsSent: Boolean(row.collections_sent), emailed: row.emailed !== false,
     });
     days.set(date, day);
   }
