@@ -423,7 +423,10 @@ router.post('/email', authMiddleware, async (req: AuthRequest, res: Response) =>
 router.get('/days', authMiddleware, async (_req: AuthRequest, res: Response) => {
   try {
     const [days, files] = await Promise.all([listDays(), labelFilesByDay()]);
-    return res.json({ days: days.map((day) => ({ ...day, labelFiles: files.get(day.date) || [] })) });
+    const known = new Set(days.map((day) => day.date));
+    // Orders marked sent without an emailed list have no day of their own, but their label PDFs still belong to one.
+    const labelOnly = [...files.keys()].filter((date) => !known.has(date)).map((date) => ({ date, orders: 0, batches: [] as unknown[], labelFiles: files.get(date) || [] }));
+    return res.json({ days: [...days.map((day) => ({ ...day, labelFiles: files.get(day.date) || [] })), ...labelOnly] });
   } catch (error) {
     console.error('SGK days failed', error instanceof Error ? error.message : 'failed');
     return res.status(500).json({ error: 'Could not load the sent lists' });
