@@ -50,6 +50,7 @@ export async function sendDateEmail(stop: StopView, route: RouteView, override?:
   if (process.env.WAREHOUSE_ENV === 'staging' && !test) throw new VanRouteError(409, 'Staging does not email customers. Set VAN_EMAIL_TEST_TO to a test address to try it.');
   const to = test || stop.email;
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) throw new VanRouteError(409, 'This stop has no email address. Call the customer instead.');
+  if (!route.date) throw new VanRouteError(409, 'This run has no date to tell the customer yet.');
   const draft = dateEmail(stop, route);
   const subject = String(override?.subject || '').trim() || draft.subject;
   const text = String(override?.text || '').trim() || draft.text;

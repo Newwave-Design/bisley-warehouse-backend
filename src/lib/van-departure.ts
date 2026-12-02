@@ -18,6 +18,7 @@ export function ukToday(now = new Date()): string {
 
 /** An empty string when the van may leave. `force` does not get past any of these. */
 export function departureBlock(date: string, today: string, stops: DepartureStop[]): string {
+  if (!date) return 'This run has no pickup date yet.';
   if (date > today) return 'This van is for a later day. Change its date if it is leaving today.';
   const stuck = stops.filter((stop) => BLOCKING[String(stop.orderStatus)]);
   if (!stuck.length) return '';

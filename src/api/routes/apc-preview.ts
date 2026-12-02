@@ -827,8 +827,9 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
   let vanDay = '';
   if (!returning && /^[0-9a-f-]{36}$/i.test(pickListId)) {
     const van = (await ordersOnVans([pickListId]).catch(() => ({} as Awaited<ReturnType<typeof ordersOnVans>>)))[pickListId];
+    if (van && courier === 'MP' && !van.date) return res.status(409).json({ error: `${van.name} has no pickup date yet. Book it once the date is set.` });
     if (van && courier === 'MP' && van.status !== 'OUT' && van.status !== 'DONE') vanDay = van.date;
-    else if (van) return res.status(409).json({ error: `This order is on our own van (${van.name}, ${van.date}). Take it off the van in Van routes before booking a carrier.` });
+    else if (van) return res.status(409).json({ error: `This order is on our own van (${van.name}, ${van.date || 'no date yet'}). Take it off the van in Van routes before booking a carrier.` });
     // White glove goes with SGK, unless it is planned on our own van.
     if (courier === 'MP' && !vanDay && (await isWhiteGlove(pickListId))) return res.status(409).json({ error: WHITE_GLOVE_MESSAGE });
   }

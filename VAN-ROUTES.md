@@ -126,3 +126,13 @@ A route reads back with `date`, `deliveryDate` (null when the same day), `driver
 An order given its own delivery date when booked with MP keeps it over the route's.
 
 The tracking link is added to the order when the van is marked as left. Its window is 1.5 hours either side of the planned arrival.
+
+## Pending runs and asking MP for dates
+
+A run can be created without `date`. It is named "Pending N", listed first, and takes a normal run name when it first gets a date. Setting `date` to an empty string makes a run pending again.
+
+While a run is pending its orders keep their own delivery day and show on Pick MP without a date. It cannot be booked with MP, marked as left, or have labels marked printed, and its customers cannot be told a date. Quotes and planning skip it unless it is named.
+
+`POST /api/van-routes/:id/request-dates` emails MP (`MP_BOOKING_EMAIL`, default Mpservicesltd2020@gmail.com) the postcodes, pieces and weights with a link to `/schedule/<token>`. It needs a PLANNED run with stops, `RESEND_API_KEY`, `VAN_EMAIL_FROM` (or `RESEND_FROM_CONTACT`) and a web address (`MP_TRACKING_BASE_URL` or the Railway domain). Staging sends only to `VAN_EMAIL_TEST_TO`.
+
+The link needs no sign-in, works once, for 14 days, and only while the run is PLANNED. A newer email replaces it. The dates MP chooses apply straight away and raise a desk notification. Only a hash of the token is stored.

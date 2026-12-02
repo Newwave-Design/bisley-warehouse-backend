@@ -307,7 +307,7 @@ export async function loadHoldups(ids: string[]): Promise<Record<string, Holdup>
   const vans = new Map<string, { date: string; name: string; unpackaged: boolean }>();
   try {
     const onVan = await query(
-      `SELECT s.pick_list_id, s.unpackaged, r.name, to_char(r.route_date, 'YYYY-MM-DD') AS date
+      `SELECT s.pick_list_id, s.unpackaged, r.name, COALESCE(to_char(r.route_date, 'YYYY-MM-DD'), '') AS date
          FROM van_route_stops s JOIN van_routes r ON r.id = s.route_id
         WHERE s.pick_list_id = ANY($1::uuid[])`,
       [listIds],

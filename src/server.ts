@@ -5,6 +5,7 @@
 
 import 'dotenv/config';
 import { loadTracking, trackingPage } from './lib/mp-tracking.js';
+import { answerDateRequest, showDateRequest } from './lib/van-schedule.js';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -139,6 +140,21 @@ app.get('/track/:token', async (req, res) => {
   } catch (error) {
     console.error('Tracking page failed', error instanceof Error ? error.message : 'query failed');
     res.status(500).type('text').send('Tracking is unavailable. Try again shortly.');
+  }
+});
+
+// MP chooses a run's dates. Public: the long random link is the key. Opening it changes nothing; only the form does.
+app.use('/schedule', express.urlencoded({ extended: false, limit: '4kb' }));
+app.all('/schedule/:token', async (req, res) => {
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex' });
+  try {
+    const page = req.method === 'POST'
+      ? await answerDateRequest(req.params.token, String(req.body?.collection || ''), String(req.body?.delivery || ''))
+      : await showDateRequest(req.params.token);
+    res.status(page.status).type('html').send(page.html);
+  } catch (error) {
+    console.error('Date request page failed', error instanceof Error ? error.message : 'failed');
+    res.status(500).type('text').send('That did not work. Try again shortly.');
   }
 });
 

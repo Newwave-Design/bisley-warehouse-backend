@@ -18,7 +18,7 @@ export interface VanCollection {
 export async function vanCollections(): Promise<VanCollection[]> {
   await ensureVanRoutes();
   const found = await query(
-    `SELECT s.pick_list_id, s.position, r.id AS route_id, r.name, to_char(r.route_date, 'YYYY-MM-DD') AS date
+    `SELECT s.pick_list_id, s.position, r.id AS route_id, r.name, COALESCE(to_char(r.route_date, 'YYYY-MM-DD'), '') AS date
        FROM van_route_stops s
        JOIN van_routes r ON r.id = s.route_id
        JOIN pick_lists pl ON pl.id = s.pick_list_id

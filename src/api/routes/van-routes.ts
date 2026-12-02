@@ -12,6 +12,7 @@ import {
 import { alongRoute, emailTrip, orderCards, planTrip, tripCsv } from '../../lib/van-trip.js';
 import { devAuthAllowed } from '../../lib/auth-config.js';
 import { dateEmail, sendDateEmail } from '../../lib/van-mail.js';
+import { sendDateRequest } from '../../lib/van-schedule.js';
 import { HEAVY_KG, LUTON } from '../../lib/van-planner.js';
 import { driveProvider } from '../../lib/drive-times.js';
 
@@ -173,7 +174,7 @@ router.post('/stops/:id/email', handle(async (req) => {
 /** GET /api/van-routes?from=&to=: every van in the range, with stops, times and warnings. Default: from today. */
 router.get('/', handle(async (req) => {
   const from = day(req.query.from) ?? (req.query.to ? undefined : new Date().toISOString().slice(0, 10));
-  return { routes: await loadRoutes({ from, to: day(req.query.to) }) };
+  return { routes: await loadRoutes({ from, to: day(req.query.to), pending: true }) };
 }));
 
 /** POST /api/van-routes: add a van for a date. Several vans can run on the same date. */
@@ -183,6 +184,12 @@ router.post('/', handle(async (req) => {
 }));
 
 router.get('/:id', handle(async (req) => ({ route: await loadRoute(req.params.id) })));
+
+/** POST /api/van-routes/:id/request-dates: email MP a link to choose the pickup and delivery dates. */
+router.post('/:id/request-dates', handle(async (req) => {
+  const sent = await sendDateRequest(req.params.id, actor(req));
+  return { sent, route: await loadRoute(req.params.id) };
+}));
 
 /** PATCH /api/van-routes/:id: date, name, driver, hours, van size, notes. */
 router.patch('/:id', handle(async (req) => {

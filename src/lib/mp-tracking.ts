@@ -30,7 +30,7 @@ export function deliverySlot(date: string, arrive: string | null | undefined): D
   return { date, from: clockTime(Math.max(0, minutes - SLOT_MINUTES)), to: clockTime(Math.min(23 * 60 + 59, minutes + SLOT_MINUTES)) };
 }
 
-function baseUrl(): string {
+export function baseUrl(): string {
   const set = String(process.env.MP_TRACKING_BASE_URL || '').trim().replace(/\/+$/, '');
   if (set) return set;
   const domain = String(process.env.RAILWAY_PUBLIC_DOMAIN || '').trim();
