@@ -6,7 +6,7 @@ Code: `src/lib/van-planner.ts` (the rules, no database), `src/lib/drive-times.ts
 
 ## Rules the planner works to
 
-- **The day**: 8 hours of driving and unloading (`shift_minutes`, 480), plus a 30 minute break (`break_minutes`) near the middle. A run under 4.5 hours has no break. The van leaves the warehouse at `start_time` (08:00) and the drive back counts.
+- **The day**: 8 hours of driving and unloading (`shift_minutes`, 480), plus a 30 minute break (`break_minutes`) near the middle. A run under 4.5 hours has no break. The van leaves the warehouse at `start_time` (08:00) and the day ends at the last drop: the drive back is not counted, on a saved run or on the planning page.
 - **Heavy items are not stacked**: anything 30 kg or more stands on the van floor and nothing heavy goes on top of anything. Lighter items may go on top. A van is full when the heavy items need more than 85% of the floor, the load is over the payload, or it fills more than 70% of the box.
 - **The van**: a Luton, 4000 x 2000 x 2200 mm inside, 1000 kg payload. Each route keeps its own size, so a different van can be set.
 - **Sizes** are the product's own weight and size (unpackaged), from the catalogue. An item with none on file is assumed heavy and the stop says so.

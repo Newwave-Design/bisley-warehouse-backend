@@ -674,7 +674,8 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
       };
     });
     const order = located.map((stop) => pointOf.get(stop.id)!);
-    const drive = (a: number, b: number) => matrix.minutes[a][b];
+    // The same sum as the planning page: the run ends at its last drop, so the drive back is not counted.
+    const drive = (a: number, b: number) => (b === 0 && a !== 0 ? 0 : matrix.minutes[a][b]);
     const timing = routeTiming(order, (point) => serviceOf.get(point) ?? 0, drive, shift);
     let km = 0;
     let at = 0;
@@ -685,7 +686,6 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
       at = entry.point;
       view.timing = { driveMinutes: Math.round(entry.driveMinutes), km: Math.round(legKm), arrive: clockTime(entry.arrive), depart: clockTime(entry.depart), breakAfter: entry.breakAfter };
     });
-    if (order.length) km += matrix.km[at][0];
     const load = addLoads(stopViews.map((stop) => stop.load));
     const fit = fitInVan(van, load);
     const warnings = [...fit.reasons];
@@ -1494,7 +1494,7 @@ async function problemFor(routes: RouteView[], extras: { key: string; drop: Drop
     const van = planRoutesList[i].van;
     planRoutesList[i].van = { ...van, payloadKg: Math.max(1, van.payloadKg - taken.weightKg) };
   }
-  return { routes: planRoutesList, stops, drive: (a, b) => matrix.minutes[a][b], pointOf, stopOf, matrix, unlocated };
+  return { routes: planRoutesList, stops, drive: (a, b) => (b === 0 && a !== 0 ? 0 : matrix.minutes[a][b]), pointOf, stopOf, matrix, unlocated };
 }
 
 export interface RouteQuote extends Quote {
