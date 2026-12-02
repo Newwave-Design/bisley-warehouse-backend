@@ -17,6 +17,7 @@ import {
   HEAVY_KG, LUTON, addLoads, bestOrder, clockTime, fitInVan, loadOf, parseClock, planRoutes, quoteInsertion, routeTiming, unloadMinutes,
   type Fit, type Load, type LoadItem, type PlanRoute, type PlanStop, type Quote, type Shift, type VanSpec,
 } from './van-planner.js';
+import { departureBlock, ukToday } from './van-departure.js';
 import { vanLabelZpl, vanLabels, labelDay, type VanLabel } from './van-label.js';
 import { WAREHOUSE_COLLECTION } from './warehouse-address.js';
 
@@ -211,6 +212,8 @@ export interface RouteView {
   /** PLANNED can be changed. LOCKED is fixed. OUT has left the warehouse and its orders are shipped. DONE is finished. */
   status: 'PLANNED' | 'LOCKED' | 'OUT' | 'DONE';
   departedAt: string | null;
+  /** Why it cannot be marked as left yet; empty when it can, or when it already has. */
+  departBlock: string;
   startTime: string;
   shiftMinutes: number;
   breakMinutes: number;
@@ -591,6 +594,7 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
       driverPhone: text(row.driver_phone),
       status: row.status,
       departedAt: row.departed_at ? new Date(row.departed_at).toISOString() : null,
+      departBlock: row.status === 'OUT' || row.status === 'DONE' ? '' : departureBlock(date, ukToday(), stopViews),
       // The planned time until the van has gone, then the time it really left, so it agrees with the arrival times.
       startTime: left != null ? clockTime(left) : text(row.start_time),
       shiftMinutes: shift.shiftMinutes,
@@ -1568,12 +1572,14 @@ export async function stopsToTell(from?: string): Promise<{ route: Pick<RouteVie
 /**
  * The van has left. Every order on it ships the way a collected SGK order does: it moves to Shipped, the picked stock
  * leaves the warehouse, and the shop order is fulfilled. This cannot be undone.
- * Refused while an order is not picked, unless `force` is set (that order still ships, with whatever was picked).
+ * Refused for a later day's van, or with an order that is cancelled, gone or waiting for stock.
+ * Also refused while an order is not picked, unless `force` is set (that order still ships, with whatever was picked).
  */
 export async function departRoute(id: string, input: { force?: boolean }, actor: string, userId: string): Promise<{ shipped: string[]; skipped: string[] }> {
   const route = await loadRoute(id);
   if (route.status === 'OUT' || route.status === 'DONE') throw new VanRouteError(409, `${route.name} has already left.`);
   if (!route.stops.length) throw new VanRouteError(409, `${route.name} has no stops.`);
+  if (route.departBlock) throw new VanRouteError(409, route.departBlock);
   const orders = route.stops.filter((stop) => stop.kind === 'order' && stop.pickListId);
   const open = orders.filter((stop) => OPEN_STATUSES.includes(String(stop.orderStatus)));
   const unpicked = open.filter((stop) => !stop.picked);
@@ -1711,10 +1717,19 @@ export async function ordersOnVans(pickListIds?: string[]): Promise<Record<strin
   return out;
 }
 
-/** For the menu badge: customers on a coming van who still need telling the date. */
+/** For the menu badge: stops on a coming van, loose loads too, whose customer still needs telling the date. */
 export async function toTellCount(): Promise<number> {
-  const map = await ordersOnVans();
-  return Object.values(map).filter((entry) => (entry.status === 'PLANNED' || entry.status === 'LOCKED') && (entry.told === 'not_told' || entry.told === 'retell')).length;
+  await ensureVanRoutes();
+  const result = await query(
+    `SELECT s.id, to_char(r.route_date, 'YYYY-MM-DD') AS date
+       FROM van_route_stops s JOIN van_routes r ON r.id = s.route_id
+      WHERE r.status IN ('PLANNED', 'LOCKED')`,
+  );
+  const contacts = await contactsFor((result.rows as any[]).map((row) => row.id));
+  return (result.rows as any[]).filter((row) => {
+    const { status } = contactState(contacts.get(row.id) || [], row.date);
+    return status === 'not_told' || status === 'retell';
+  }).length;
 }
 
 export { longDate };
