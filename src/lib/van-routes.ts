@@ -7,7 +7,7 @@
  */
 import { getPool, query } from '../db/index.js';
 import { ensureDeliveryServiceColumns } from './delivery-services.js';
-import { cleanPostcode, driveFactor, driveMatrix, ensureDriveTimeTables, estimateDrive, geocodePostcodes, type DriveMatrix, type DriveSource, type Place } from './drive-times.js';
+import { cleanPostcode, driveFactor, driveMatrix, ensureDriveTimeTables, estimateDrive, geocodePostcodes, roadShape, type DriveMatrix, type DriveSource, type Place } from './drive-times.js';
 import { computeBoxHolds } from './box-holds.js';
 import { takeStockForShippedLists } from './collection-stock.js';
 import { fulfillPickListInMedusa } from './medusa-fulfillment.js';
@@ -620,6 +620,28 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
     });
   }
   return views;
+}
+
+/** What the map draws: the warehouse, each van's drops and line, and the orders still waiting for a van. */
+export async function loadMap(filter: { from?: string; to?: string; all?: boolean } = {}) {
+  const [routes, candidates, depot] = await Promise.all([loadRoutes({ from: filter.from, to: filter.to }), loadCandidates({ all: filter.all }), depotPlace()]);
+  const places = await geocodePostcodes([...routes.flatMap((route) => route.stops.map((stop) => stop.postcode)), ...candidates.map((candidate) => candidate.postcode)]);
+  const notes = new Set<string>();
+  const vans = [];
+  for (const route of routes) {
+    const stops = route.stops.flatMap((stop, index) => {
+      const place = places.get(stop.postcode);
+      return place ? [{ id: stop.id, drop: index + 1, ...place, customerName: stop.customerName, pickListNumber: stop.pickListNumber, postcode: stop.postcode, arrive: stop.timing?.arrive || '' }] : [];
+    });
+    const shape = await roadShape(stops.length ? [depot, ...stops, depot] : []);
+    if (shape.note) notes.add(shape.note);
+    vans.push({ id: route.id, name: route.name, date: route.date, status: route.status, stops, line: shape.line, roads: shape.roads });
+  }
+  const waiting = candidates.flatMap((candidate) => {
+    const place = places.get(candidate.postcode);
+    return place ? [{ pickListId: candidate.pickListId, ...place, customerName: candidate.customerName, pickListNumber: candidate.pickListNumber, postcode: candidate.postcode, ready: candidate.ready }] : [];
+  });
+  return { depot, routes: vans, waiting, notes: [...notes] };
 }
 
 export async function loadRoute(id: string): Promise<RouteView> {

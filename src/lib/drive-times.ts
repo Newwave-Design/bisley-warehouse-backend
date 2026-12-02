@@ -48,6 +48,11 @@ export function ensureDriveTimeTables(): Promise<void> {
         fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (from_key, to_key)
       )`);
+      await query(`CREATE TABLE IF NOT EXISTS van_route_shapes (
+        shape_key TEXT PRIMARY KEY,
+        line JSONB NOT NULL,
+        fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`);
     })().catch((error) => {
       ready = null;
       throw error;
@@ -165,7 +170,7 @@ async function googleMatrix(origins: Place[], destinations: Place[]): Promise<Pa
 
 async function orsMatrix(origins: Place[], destinations: Place[]): Promise<Pair[]> {
   const locations = [...origins, ...destinations].map((place) => [place.lng, place.lat]);
-  const response = await fetch('https://api.openrouteservice.org/v2/matrix/driving-car', {
+  const response = await fetch('https://api.heigit.org/openrouteservice/v2/matrix/driving-car', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: String(process.env.ORS_API_KEY).trim() },
     body: JSON.stringify({
@@ -271,4 +276,61 @@ export async function driveMatrix(places: Place[]): Promise<DriveMatrix> {
   if (estimated && !note) note = 'Some drive times are estimated from the straight-line distance.';
   const source: DriveSource = estimated ? 'estimate' : sources.has('google') ? 'google' : sources.has('ors') ? 'ors' : provider;
   return { minutes, km: metres.map((row) => row.map((value) => value / 1000)), source, note: estimated || provider === 'estimate' ? note : null };
+}
+
+/** [latitude, longitude], the order a map wants. */
+export type LinePoint = [number, number];
+
+export interface RoadShape {
+  line: LinePoint[];
+  /** False when the line just joins the stops: it is not the way the van drives. */
+  roads: boolean;
+  note: string | null;
+}
+
+/** openrouteservice takes 50 waypoints at a time. Blocks share their end point so the line has no gap. */
+export function waypointBlocks<T>(points: T[], size = 50): T[][] {
+  const blocks: T[][] = [];
+  for (let start = 0; start < points.length - 1; start += size - 1) blocks.push(points.slice(start, start + size));
+  return blocks;
+}
+
+/**
+ * The line to draw for a run through these places, in order. Road shapes come from openrouteservice only: Google's
+ * terms do not allow its route lines on another company's map. Shapes are kept, so a run is only asked for once.
+ */
+export async function roadShape(places: Place[]): Promise<RoadShape> {
+  const straight = (note: string | null): RoadShape => ({ line: places.map((place) => [place.lat, place.lng]), roads: false, note });
+  if (places.length < 2) return straight(null);
+  await ensureDriveTimeTables();
+  const key = places.map(placeKey).join(';');
+  const known = await query(`SELECT line FROM van_route_shapes WHERE shape_key = $1`, [key]);
+  if (known.rows[0]) return { line: (known.rows[0] as any).line, roads: true, note: null };
+  const apiKey = String(process.env.ORS_API_KEY || '').trim();
+  if (!apiKey) return straight('The lines join the stops directly. Set ORS_API_KEY on the warehouse service to draw the roads.');
+  try {
+    const line: LinePoint[] = [];
+    for (const block of waypointBlocks(places)) {
+      const response = await fetch('https://api.heigit.org/openrouteservice/v2/directions/driving-car/geojson', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: apiKey },
+        // A postcode centre can be some way from a road; -1 snaps to the nearest one however far.
+        body: JSON.stringify({ coordinates: block.map((place) => [place.lng, place.lat]), instructions: false, radiuses: block.map(() => -1) }),
+        signal: AbortSignal.timeout(30000),
+      });
+      if (!response.ok) throw new Error(`openrouteservice answered ${response.status}`);
+      const body = (await response.json()) as { features?: { geometry?: { coordinates?: number[][] } }[] };
+      const coordinates = body.features?.[0]?.geometry?.coordinates;
+      if (!coordinates?.length) throw new Error('openrouteservice sent no route');
+      for (const [lng, lat] of coordinates) line.push([lat, lng]);
+    }
+    await query(
+      `INSERT INTO van_route_shapes (shape_key, line) VALUES ($1, $2::jsonb) ON CONFLICT (shape_key) DO UPDATE SET line = EXCLUDED.line, fetched_at = NOW()`,
+      [key, JSON.stringify(line)],
+    );
+    return { line, roads: true, note: null };
+  } catch (error) {
+    console.warn('Road shape not fetched:', error instanceof Error ? error.message : error);
+    return straight('The roads could not be fetched, so some lines join the stops directly.');
+  }
 }

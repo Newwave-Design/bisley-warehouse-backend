@@ -30,6 +30,7 @@ Send `requested_by` in the body to say who asked; the history then reads "Name (
 | `GET /candidates` | Orders that could go on a van: not shipped, not booked with a carrier, not on a van. Only Essentials, Plan Files and tall Fern unless `?all=1` |
 | `GET /?from=&to=` | Every van in the range (default: from today) with stops, arrival times, load, spare minutes and warnings |
 | `GET /:id` | One van |
+| `GET /map?from=&to=&all=1` | Positions of the warehouse, each van's drops and line, and waiting orders. Road lines need `ORS_API_KEY`; without it (or with only a Google key) the lines join the stops directly |
 | `POST /` | Add a van: `date` (YYYY-MM-DD), optional `name`, `driver_name`, `driver_phone`, `start_time`, `shift_minutes`, `break_minutes`, `load_length_mm`, `load_width_mm`, `load_height_mm`, `payload_kg`, `notes` |
 | `PATCH /:id` | Change any of those. Changing the date moves every stop to the new day |
 | `DELETE /:id` | Remove the van. Its orders go back to the candidates |

@@ -6,7 +6,7 @@ import express, { Response } from 'express';
 import { authMiddleware, AuthRequest } from '../../middleware/auth.js';
 import { actorName } from '../../lib/pick-list-events.js';
 import {
-  VanRouteError, addStops, cleanCustomStop, createRoute, deleteRoute, departRoute, labelsForRoute, labelsForStop, markLabelsPrinted, ordersOnVans, recordOutcome, toTellCount, listChanges, loadCandidates, loadRoute, loadRoutes, moveStop,
+  VanRouteError, addStops, cleanCustomStop, createRoute, deleteRoute, departRoute, labelsForRoute, labelsForStop, markLabelsPrinted, ordersOnVans, recordOutcome, toTellCount, listChanges, loadCandidates, loadMap, loadRoute, loadRoutes, moveStop,
   plan, quote, recordContact, removeStop, reorderRoute, setRouteStatus, stopWithRoute, stopsToTell, undoChange, updateRoute, updateStop,
 } from '../../lib/van-routes.js';
 import { dateEmail, sendDateEmail } from '../../lib/van-mail.js';
@@ -66,6 +66,13 @@ router.get('/count', handle(async () => ({ to_tell: await toTellCount() })));
 
 /** GET /api/van-routes/candidates?all=1: orders that could go on a van. Without all=1, only Essentials, Plan Files and tall Fern. */
 router.get('/candidates', handle(async (req) => ({ candidates: await loadCandidates({ all: ['1', 'true'].includes(String(req.query.all)) }) })));
+
+/** GET /api/van-routes/map?from=&to=&all=1: positions and lines for the map. Default: from today. */
+router.get('/map', handle(async (req) => loadMap({
+  from: day(req.query.from) ?? (req.query.to ? undefined : new Date().toISOString().slice(0, 10)),
+  to: day(req.query.to),
+  all: ['1', 'true'].includes(String(req.query.all)),
+})));
 
 /** GET /api/van-routes/to-tell: stops whose customer has not been given the date, or was given another one. */
 router.get('/to-tell', handle(async (req) => ({ stops: await stopsToTell(day(req.query.from)) })));
