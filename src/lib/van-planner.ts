@@ -290,6 +290,10 @@ export interface PlanStop {
   point: number;
   load: Load;
   serviceMinutes: number;
+  /** Day-run zone. null: not a day run, so it is never planned automatically. Left out: zones are not in play. */
+  zone?: string | null;
+  /** When the order was placed (ms). Smaller is older and goes first. */
+  age?: number;
 }
 
 export interface PlanRoute {
@@ -346,9 +350,9 @@ export interface PlanResult {
 }
 
 /**
- * Fills the vans one at a time, so each day carries as much as it can.
- * An empty van is started with the delivery furthest from the warehouse, then takes whichever delivery adds the least
- * time, which pulls in the drops that lie along the way out and back. A van that already has stops is topped up first.
+ * Fills the vans one at a time, each from one zone, oldest orders first.
+ * A van that already has stops keeps to their zone and is topped up first. An empty van takes the zone of the oldest
+ * delivery it can make; every later delivery in that zone that still fits is added, oldest before newer.
  * `allowed` can keep a delivery off a van, for example when the customer named another day.
  */
 export function planRoutes(
@@ -360,51 +364,44 @@ export function planRoutes(
 ): PlanResult {
   const orders = new Map<string, number[]>();
   const placed = new Map<number, string>();
-  const waiting = new Set(unassigned);
+  const zoneOfPoint = (point: number) => { const zone = stops.get(point)?.zone; return zone === undefined ? '' : zone; };
+  const age = (point: number) => stops.get(point)?.age ?? Number.MAX_SAFE_INTEGER;
+  const waiting = new Set([...unassigned].sort((a, b) => age(a) - age(b)));
   const lastReason = new Map<number, string>();
+  const servedZones = new Set<string>();
   const sorted = [...routes].sort((a, b) => Number(b.order.length > 0) - Number(a.order.length > 0));
 
   for (const route of sorted) {
-    let current: PlanRoute = { ...route, order: [...route.order] };
-    if (!current.order.length) {
-      // Furthest first: the far end of the run decides which way the van goes.
-      const far = [...waiting].sort((a, b) => drive(0, b) - drive(0, a));
-      for (const point of far) {
-        const refused = allowed(point, route.id);
-        if (refused) { lastReason.set(point, refused); continue; }
-        const quote = quoteInsertion(current, [point], stops, drive);
-        if (quote.fits) {
-          current.order = [point];
-          waiting.delete(point);
-          placed.set(point, route.id);
-          break;
-        }
-        lastReason.set(point, quote.reasons[0]);
-      }
-    }
-    let filling = current.order.length > 0;
-    while (filling && waiting.size) {
-      let pick: { point: number; quote: Quote } | null = null;
-      for (const point of waiting) {
-        const refused = allowed(point, route.id);
-        if (refused) { if (!lastReason.has(point)) lastReason.set(point, refused); continue; }
-        const quote = quoteInsertion(current, [point], stops, drive);
-        if (!quote.fits) { lastReason.set(point, quote.reasons[0]); continue; }
-        if (!pick || quote.addedMinutes < pick.quote.addedMinutes) pick = { point, quote };
-      }
-      if (!pick) { filling = false; break; }
-      current.order.splice(pick.quote.position, 0, pick.point);
+    const current: PlanRoute = { ...route, order: [...route.order] };
+    // The zone most of its stops are in. Undecided while it is empty.
+    const counts = new Map<string, number>();
+    for (const point of current.order) { const zone = zoneOfPoint(point); if (zone != null) counts.set(zone, (counts.get(zone) || 0) + 1); }
+    let zone = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+    for (const point of waiting) {
+      const own = zoneOfPoint(point);
+      if (own == null || (zone != null && own !== zone)) continue;
+      const refused = allowed(point, route.id);
+      if (refused) { lastReason.set(point, refused); continue; }
+      const quote = quoteInsertion(current, [point], stops, drive);
+      if (!quote.fits) { lastReason.set(point, quote.reasons[0]); continue; }
+      zone = own;
+      current.order.splice(quote.position, 0, point);
       // Tidy the order as the van fills: a shorter run leaves room for another drop.
       current.order = bestOrder(current.order, drive);
-      waiting.delete(pick.point);
-      placed.set(pick.point, route.id);
+      waiting.delete(point);
+      placed.set(point, route.id);
     }
+    if (zone != null) servedZones.add(zone);
     orders.set(route.id, current.order);
   }
-  const unplaced = [...waiting].map((point) => ({
-    point,
-    reason: routes.length ? lastReason.get(point) || 'No van had room' : 'No van to plan onto',
-  }));
+  const unplaced = [...waiting].map((point) => {
+    const zone = zoneOfPoint(point);
+    let reason = lastReason.get(point) || 'No van had room';
+    if (!routes.length) reason = 'No van to plan onto';
+    else if (zone == null) reason = 'Not a day run from the warehouse: add it to a van by hand, or use a partner';
+    else if (zone && !servedZones.has(zone) && !lastReason.has(point)) reason = `No van left for ${zone}: add another van`;
+    return { point, reason };
+  });
   return { orders, placed, unplaced };
 }
 

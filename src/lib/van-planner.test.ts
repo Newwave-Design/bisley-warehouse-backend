@@ -96,29 +96,48 @@ function stop(point: number, minutes = 15): [number, PlanStop] {
   return [point, { point, load: loadOf([cabinet]), serviceMinutes: minutes }]
 }
 
-test('planning clusters drops along the same road and keeps each day within the shift', () => {
-  // Two roads out of the warehouse: east (1 to 4) and north (5 to 8). Each road is a day's work.
-  const map: [number, number][] = [[0, 0], [45, 0], [90, 0], [135, 0], [180, 2], [0, 45], [0, 90], [0, 135], [2, 180]]
-  const drive = driveOn(map)
-  const stops = new Map([1, 2, 3, 4, 5, 6, 7, 8].map((point) => stop(point, 20)))
-  const routes: PlanRoute[] = [
-    { id: 'mon', van: LUTON, shift: DEFAULT_SHIFT, order: [] },
-    { id: 'tue', van: LUTON, shift: DEFAULT_SHIFT, order: [] },
-  ]
-  const plan = planRoutes(routes, [5, 1, 6, 2, 7, 3, 8, 4], stops, drive)
+function zoned(point: number, zone: string | null, age: number, minutes = 20): [number, PlanStop] {
+  return [point, { point, load: loadOf([cabinet]), serviceMinutes: minutes, zone, age }]
+}
+
+const monAndTue = (): PlanRoute[] => [
+  { id: 'mon', van: LUTON, shift: DEFAULT_SHIFT, order: [] },
+  { id: 'tue', van: LUTON, shift: DEFAULT_SHIFT, order: [] },
+]
+
+test('each van takes one zone, starting with the zone of the oldest order', () => {
+  // Two roads out of the warehouse: east (1 to 4) and north (5 to 8). The oldest order is in the north.
+  const drive = driveOn([[0, 0], [45, 0], [90, 0], [135, 0], [180, 2], [0, 45], [0, 90], [0, 135], [2, 180]])
+  const stops = new Map([1, 2, 3, 4, 5, 6, 7, 8].map((point) => zoned(point, point < 5 ? 'East' : 'North', point === 6 ? 1 : 10 + point)))
+  const plan = planRoutes(monAndTue(), [1, 2, 3, 4, 5, 6, 7, 8], stops, drive)
   assert.equal(plan.unplaced.length, 0)
-  const groups = [...plan.orders.values()].map((order) => [...order].sort((a, b) => a - b).join(','))
-  assert.deepEqual(groups.sort(), ['1,2,3,4', '5,6,7,8'])
+  assert.deepEqual([...plan.orders.get('mon')!].sort(), [5, 6, 7, 8])
+  assert.deepEqual([...plan.orders.get('tue')!].sort(), [1, 2, 3, 4])
 })
 
-test('planning leaves a drop out when no van has the time, and says why', () => {
+test('the oldest order goes first when there is not time for both, and the other says why', () => {
   const drive = driveOn([[0, 0], [100, 0], [0, 230]])
-  const stops = new Map([stop(1), stop(2)])
+  const stops = new Map([zoned(1, 'East', 2), zoned(2, 'East', 1)])
   const plan = planRoutes([{ id: 'a', van: LUTON, shift: DEFAULT_SHIFT, order: [] }], [1, 2], stops, drive)
-  // The far one is tried first; 460 minutes of driving plus the door fits. The near one then cannot be added.
   assert.deepEqual(plan.orders.get('a'), [2])
-  assert.equal(plan.unplaced.length, 1)
   assert.match(plan.unplaced[0].reason, /Day too long/)
+})
+
+test('another zone waits for another van, and a place with no zone is never planned', () => {
+  const drive = driveOn([[0, 0], [30, 0], [0, 30], [10, 10]])
+  const stops = new Map([zoned(1, 'East', 1), zoned(2, 'North', 2), zoned(3, null, 0)])
+  const plan = planRoutes([{ id: 'a', van: LUTON, shift: DEFAULT_SHIFT, order: [] }], [1, 2, 3], stops, drive)
+  assert.deepEqual(plan.orders.get('a'), [1])
+  const why = new Map(plan.unplaced.map((entry) => [entry.point, entry.reason]))
+  assert.match(why.get(2)!, /No van left for North/)
+  assert.match(why.get(3)!, /Not a day run/)
+})
+
+test('a van that has stops keeps to their zone, even with older orders elsewhere', () => {
+  const drive = driveOn([[0, 0], [30, 0], [0, 30], [40, 0]])
+  const stops = new Map([zoned(1, 'East', 5), zoned(2, 'North', 1), zoned(3, 'East', 9)])
+  const plan = planRoutes([{ id: 'a', van: LUTON, shift: DEFAULT_SHIFT, order: [1] }], [2, 3], stops, drive)
+  assert.deepEqual([...plan.orders.get('a')!].sort(), [1, 3])
 })
 
 test('planning tops up a van that already has stops before starting an empty one', () => {

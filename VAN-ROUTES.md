@@ -11,7 +11,7 @@ Code: `src/lib/van-planner.ts` (the rules, no database), `src/lib/drive-times.ts
 - **The van**: a Luton, 4000 x 2000 x 2200 mm inside, 1000 kg payload. Each route keeps its own size, so a different van can be set.
 - **Sizes** are the product's own weight and size (unpackaged), from the catalogue. An item with none on file is assumed heavy and the stop says so.
 - **Time at the door**: 10 minutes, plus 2 per piece, plus 4 per heavy piece, plus 10 for room of choice. Set `unload_minutes` on a stop to override it.
-- **Clustering**: an empty van starts with the drop furthest from the warehouse, then takes whichever drop adds the least time. That pulls in the drops along the same road. Vans are filled one at a time, earliest date first, so each day carries as much as it can.
+- **Zones**: each van is filled from one day-run zone (postcode areas in `src/lib/van-zones.ts`), oldest orders first. A van that already has stops keeps to their zone; an empty van takes the zone of the oldest order it can make. Vans are filled one at a time, earliest date first. The Highlands, islands, Northern Ireland and unreadable postcodes are never placed automatically. Adding by hand is not restricted.
 - **A customer who has been told a date keeps it**: a replan never moves their stop. Moving it by hand is allowed and flags the stop `retell`.
 
 ## Drive times
