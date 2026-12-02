@@ -315,8 +315,10 @@ async function dropsForOrders(pickListIds: string[]): Promise<Map<string, Drop &
     `SELECT pl.id, pl.pick_list_number, pl.status, pl.customer_name, pl.customer_email, pl.shipping_address, pl.created_at,
             COALESCE(pl.room_of_choice, false) AS room_of_choice, COALESCE(pl.white_glove, false) AS white_glove, pl.planned_at,
             to_char(CASE WHEN COALESCE(pl.van_delivery_set, false) THEN pl.van_prior_delivery_on ELSE pl.named_delivery_on END, 'YYYY-MM-DD') AS customer_named,
-            (SELECT cb.courier FROM collection_bookings cb
-              WHERE cb.pick_list_id = pl.id AND cb.status <> 'cancelled' AND COALESCE(cb.direction, 'outbound') <> 'return' LIMIT 1) AS booked_with
+            COALESCE((SELECT cb.courier FROM collection_bookings cb
+              WHERE cb.pick_list_id = pl.id AND cb.status <> 'cancelled' AND COALESCE(cb.direction, 'outbound') <> 'return' LIMIT 1),
+              (SELECT CASE cc.courier WHEN 'PROOVIA' THEN 'Proovia' ELSE 'MP Services' END FROM custom_collections cc
+              WHERE cc.pick_list_id = pl.id AND cc.status <> 'cancelled' LIMIT 1)) AS booked_with
        FROM pick_lists pl WHERE pl.id = ANY($1::uuid[])`,
     [pickListIds],
   );
@@ -674,6 +676,7 @@ export async function loadCandidates(filter: { all?: boolean; pickListIds?: stri
         AND NOT COALESCE(pl.is_archived, false) AND NOT COALESCE(pl.is_sandbox, false)
         ${only}
         AND NOT EXISTS (SELECT 1 FROM collection_bookings cb WHERE cb.pick_list_id = pl.id AND cb.status <> 'cancelled' AND COALESCE(cb.direction, 'outbound') <> 'return')
+        AND NOT EXISTS (SELECT 1 FROM custom_collections cc WHERE cc.pick_list_id = pl.id AND cc.status <> 'cancelled')
         AND NOT EXISTS (SELECT 1 FROM van_route_stops s WHERE s.pick_list_id = pl.id)
       ORDER BY pl.created_at`,
     params,
