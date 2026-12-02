@@ -7,6 +7,7 @@
  * fill either singles or another pack. The same units are not promised twice.
  * This does not change quantity_reserved or the pay-when-sold ledger.
  */
+import { stepTimer } from './share-reads.js';
 import { getPool, query } from '../db/index.js';
 import { computeBoxHolds } from './box-holds.js';
 import { ensureForcedColumns } from './forced-columns.js';
@@ -279,6 +280,8 @@ async function computeHolds(): Promise<void> {
   const client = await getPool().connect();
   try {
     await client.query('BEGIN');
+    // A rebuild that cannot get its lock gives up, rather than holding a database connection for good.
+    await client.query("SET LOCAL lock_timeout = '20s'");
     await client.query('SELECT pg_advisory_xact_lock(842461)');
     await client.query('DELETE FROM order_stock_holds');
     if (rows.length) {
@@ -303,7 +306,12 @@ async function computeHolds(): Promise<void> {
 export function ensureStockHolds(force = false): Promise<void> {
   const run = chain.then(async () => {
     if (!force && Date.now() - lastDone < 5000) return;
-    await computeHolds();
+    const timer = stepTimer('stock hold rebuild');
+    try {
+      await computeHolds();
+    } finally {
+      timer.end();
+    }
     lastDone = Date.now();
   });
   chain = run.catch((err) => {

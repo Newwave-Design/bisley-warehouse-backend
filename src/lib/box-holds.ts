@@ -212,6 +212,7 @@ export async function computeBoxHolds(): Promise<void> {
   const client = await getPool().connect();
   try {
     await client.query('BEGIN');
+    await client.query("SET LOCAL lock_timeout = '20s'");
     await client.query('SELECT pg_advisory_xact_lock(842462)');
     await client.query('DELETE FROM order_box_holds');
     if (holds.length) {
