@@ -826,7 +826,7 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
   // An order planned onto one of our own vans is not also sent with a carrier. Booking it with MP confirms it on that run.
   let vanDay = '';
   if (!returning && /^[0-9a-f-]{36}$/i.test(pickListId)) {
-    const van = (await ordersOnVans([pickListId]).catch(() => ({} as Record<string, { name: string; date: string }>)))[pickListId];
+    const van = (await ordersOnVans([pickListId]).catch(() => ({} as Awaited<ReturnType<typeof ordersOnVans>>)))[pickListId];
     if (van && courier === 'MP' && van.status !== 'OUT' && van.status !== 'DONE') vanDay = van.date;
     else if (van) return res.status(409).json({ error: `This order is on our own van (${van.name}, ${van.date}). Take it off the van in Van routes before booking a carrier.` });
     // White glove goes with SGK, unless it is planned on our own van.
@@ -975,7 +975,6 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
         try {
           // On a van, the run's day is the collection day.
           deliveryDay = manualDates(vanDay || req.body?.collectionDate, req.body?.deliveryDate).delivery || vanDay;
-          if (vanDay) collectionDate = vanDay;
         } catch (error) {
           return res.status(400).json({ error: error instanceof Error ? error.message : 'Check the dates' });
         }
@@ -983,7 +982,7 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
       waybill = courier === 'MP' ? `MP-${text(list.pick_list_number)}`.slice(0, 30) : sgkOrderNo(text(list.pick_list_number));
       if (!waybill) return res.status(400).json({ error: 'This order has no number SGK can use' });
       orderNumber = randomBatch();
-      collectionDate = text(req.body?.collectionDate).trim().slice(0, 40) || null;
+      collectionDate = vanDay || text(req.body?.collectionDate).trim().slice(0, 40) || null;
       savedPieces = pieces.map((piece) => ({
         reference: (piece.itemSku || piece.sku || piece.title || 'Box').slice(0, 30),
         sku: piece.itemSku || piece.sku,
@@ -1366,6 +1365,8 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
       }
       if (deliveryDay) {
         await client.query('UPDATE collection_bookings SET delivery_date = $1 WHERE id = ANY($2::uuid[])', [deliveryDay, saved.map((row) => row.id)]);
+        // The rows were read back before the date went on.
+        for (const row of saved) row.delivery_date = deliveryDay;
       }
       await client.query('COMMIT');
     } catch (error) {

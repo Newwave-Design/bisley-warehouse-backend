@@ -10,6 +10,7 @@ import { fulfillPickListInMedusa } from '../../lib/medusa-fulfillment.js';
 import { takeStockForBookedCollection } from '../../lib/collection-stock.js';
 import { mpCartonLabels, mpDay } from '../../lib/mp.js';
 import { vanCollections } from '../../lib/mp-van.js';
+import { prepareMpTracking } from '../../lib/mp-tracking.js';
 
 const router = express.Router();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -339,6 +340,7 @@ router.post('/mark-collected', authMiddleware, async (req: AuthRequest, res: Res
     const by = actorName(req.user);
     for (const pickListId of done) {
       await shipBookedPickList(pickListId, by).catch((error) => console.warn('Marking the MP order shipped failed', error instanceof Error ? error.message : 'failed'));
+      await prepareMpTracking([pickListId]).catch((error) => console.warn('Making the MP tracking link failed', error instanceof Error ? error.message : 'failed'));
       await fulfillPickListInMedusa(pickListId).catch((error) => console.warn('Fulfilling the MP order failed', error instanceof Error ? error.message : 'failed'));
       await takeStockForBookedCollection(pickListId, String(req.user?.id || '')).catch((error) => console.warn('Removing MP stock failed', error instanceof Error ? error.message : 'failed'));
     }

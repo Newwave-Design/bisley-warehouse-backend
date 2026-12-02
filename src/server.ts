@@ -4,6 +4,7 @@
  */
 
 import 'dotenv/config';
+import { loadTracking, trackingPage } from './lib/mp-tracking.js';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -128,6 +129,18 @@ app.use(/^\/api\/apc\/bookings\/[0-9a-f-]+\/proovia-label$/i, express.json({ lim
 // Middleware
 app.use(express.json());
 app.use(cors(corsOptions));
+
+// The customer's tracking page for an MP delivery. Public: the long random link is the key.
+app.get('/track/:token', async (req, res) => {
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex' });
+  try {
+    const view = await loadTracking(req.params.token);
+    res.status(view ? 200 : 404).type('html').send(trackingPage(view, String(process.env.VAN_EMAIL_REPLY_TO || '').trim()));
+  } catch (error) {
+    console.error('Tracking page failed', error instanceof Error ? error.message : 'query failed');
+    res.status(500).type('text').send('Tracking is unavailable. Try again shortly.');
+  }
+});
 
 // Health check
 app.get('/health', (req, res) => {

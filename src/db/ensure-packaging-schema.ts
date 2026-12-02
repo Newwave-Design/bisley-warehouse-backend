@@ -255,6 +255,16 @@ export async function ensurePackagingSchema() {
     `ALTER TABLE collection_bookings ADD COLUMN IF NOT EXISTS delivery_date DATE`,
     `ALTER TABLE collection_bookings ADD COLUMN IF NOT EXISTS collected_at TIMESTAMPTZ`,
     `ALTER TABLE collection_bookings ADD COLUMN IF NOT EXISTS collected_by VARCHAR(160)`,
+    // The customer's tracking link for an MP delivery.
+    `CREATE TABLE IF NOT EXISTS mp_tracking (
+      token TEXT PRIMARY KEY,
+      pick_list_id UUID NOT NULL UNIQUE,
+      delivery_date DATE,
+      slot_from TEXT,
+      slot_to TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
 
     // The label for a Proovia collection booked by hand, uploaded on the desk.
     `CREATE TABLE IF NOT EXISTS proovia_labels (

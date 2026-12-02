@@ -12,6 +12,7 @@ import { cleanPostcode, driveFactor, driveMatrix, ensureDriveTimeTables, estimat
 import { getDeliveryDues } from './delivery-due.js';
 import { computeBoxHolds } from './box-holds.js';
 import { takeStockForShippedLists } from './collection-stock.js';
+import { deliverySlot, prepareMpTracking } from './mp-tracking.js';
 import { fulfillPickListInMedusa } from './medusa-fulfillment.js';
 import { loadHoldups, type Holdup } from './order-holdup.js';
 import { recordPickListEvents } from './pick-list-events.js';
@@ -1633,6 +1634,15 @@ export async function departRoute(id: string, input: { force?: boolean }, actor:
     [shipped],
   );
   await recordPickListEvents({ ids: shipped, actor, action: 'status', summary: `Shipped on our van: ${route.name}, ${longDate(route.date)}`, status: 'DISPATCHED' });
+  // The tracking link goes on before the shop is told, so its shipped email carries it. Read again now the van has
+  // left: arrival times then run from the time it really went.
+  try {
+    const gone = await loadRoute(id);
+    const slots = new Map(gone.stops.filter((stop) => stop.pickListId).map((stop) => [stop.pickListId!, deliverySlot(gone.date, stop.timing?.arrive)]));
+    await prepareMpTracking(shipped, slots);
+  } catch (error) {
+    console.warn('Making the van tracking links failed', error instanceof Error ? error.message : 'failed');
+  }
   for (const pickListId of shipped) {
     await fulfillPickListInMedusa(pickListId).catch((error) => console.warn('Fulfilling the van order failed', error instanceof Error ? error.message : 'failed'));
   }
