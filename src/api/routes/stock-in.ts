@@ -35,6 +35,7 @@ import { ensureScanInputColumn } from '../../lib/scan-columns.js';
 import { ensureReconcileTable } from '../../lib/reconcile.js';
 import { idempotent } from '../../lib/idempotency.js';
 import { resolveScan } from '../../lib/resolve-scan.js';
+import { stockSku } from '../../lib/sku-alias.js';
 import { ReassignError, reassignScan } from '../../lib/reassign-scan.js';
 import { applyLineEditToScans } from '../../lib/stock-in-edit.js';
 
@@ -811,12 +812,13 @@ router.post('/sessions/:id/confirm', authMiddleware, async (req: AuthRequest, re
 
     // Resolve colour codes up front so the transaction only holds writes
     await ensureReconcileTable();
-    const prepared: { sku: string; colourCode: string; qty: number }[] = [];
+    const prepared: { sku: string; colourCode: string; qty: number; itemId: string; aliasOf: string | null }[] = [];
     const parked: { kind: 'UNMATCHED' | 'NOT_IN_CATALOGUE'; code: string; sku: string; qty: number }[] = [];
     for (const item of items.rows) {
-      const sku = item.medusa_sku || item.nw_code;
+      // A line scanned under an alias (Bisley's AOC2A for our AOC2E) is booked under our product, with nothing to reconcile.
+      const { sku, aliasOf } = await stockSku(item.medusa_sku || item.nw_code);
       const known = await query(`SELECT 1 FROM wms_products WHERE upper(variant_sku) = upper($1) LIMIT 1`, [sku]);
-      if (!item.medusa_sku && !known.rows[0]) {
+      if (!item.medusa_sku && !aliasOf && !known.rows[0]) {
         // Not a barcode, not a product. Nothing is stocked under a made-up SKU: the desk picks the product first.
         const raw = await query(
           `SELECT scanned_input FROM checkin_scans WHERE item_id = $1 AND scanned_input IS NOT NULL ORDER BY scanned_at DESC LIMIT 1`,
@@ -826,7 +828,7 @@ router.post('/sessions/:id/confirm', authMiddleware, async (req: AuthRequest, re
         continue;
       }
       if (!known.rows[0]) parked.push({ kind: 'NOT_IN_CATALOGUE', code: item.nw_code, sku, qty: item.quantity_scanned });
-      prepared.push({ sku, colourCode: await resolveColourCode(sku, item.colour), qty: item.quantity_scanned });
+      prepared.push({ sku, colourCode: await resolveColourCode(sku, item.colour), qty: item.quantity_scanned, itemId: item.id, aliasOf });
     }
 
     // All-or-nothing: a failure leaves no stock added and the session OPEN, so a retry cannot double-count
@@ -840,6 +842,7 @@ router.post('/sessions/:id/confirm', authMiddleware, async (req: AuthRequest, re
       }
 
       for (const p of prepared) {
+        if (p.aliasOf) await client.query(`UPDATE checkin_items SET medusa_sku = $2 WHERE id = $1`, [p.itemId, p.sku]);
         const upsert = await client.query(
           `INSERT INTO warehouse_inventory (location_id, product_sku, colour_code, quantity, liability_status, created_at, updated_at)
            VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
@@ -851,8 +854,8 @@ router.post('/sessions/:id/confirm', authMiddleware, async (req: AuthRequest, re
         if (!upsert.rows[0]) throw new Error(`Insert returned no rows for ${p.sku}`);
         await client.query(
           `INSERT INTO warehouse_movements (movement_type, location_id, product_sku, colour_code, quantity, notes, performed_by, checkin_session_id)
-           VALUES ('RECEIVE', $1, $2, $3, $4, 'Stock-in confirmed', $5, $6)`,
-          [holdingLocationId, p.sku, p.colourCode, p.qty, userId, sessionId]
+           VALUES ('RECEIVE', $1, $2, $3, $4, $7, $5, $6)`,
+          [holdingLocationId, p.sku, p.colourCode, p.qty, userId, sessionId, p.aliasOf ? `Stock-in confirmed (scanned as ${p.aliasOf})`.slice(0, 250) : 'Stock-in confirmed']
         );
         syncedSkus.add(p.sku);
         stocked++;

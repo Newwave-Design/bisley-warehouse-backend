@@ -26,6 +26,7 @@ import { deliveryNoteForSession, openDeliveryNote } from '../../lib/delivery-not
 import { pushAvailableStock } from '../../lib/medusa-inventory.js';
 import { assignStockedToOlderOrders } from '../../lib/assign-arrived-stock.js';
 import { resolveScan } from '../../lib/resolve-scan.js';
+import { stockSku } from '../../lib/sku-alias.js';
 import { matchCustomArrivalsQuietly } from '../../lib/custom-arrivals.js';
 
 async function enrichCheckinItems(items: any[]) {
@@ -510,10 +511,11 @@ router.post('/sessions/:id/complete', authMiddleware, async (req: AuthRequest, r
     const holdingLocationId = await getHoldingLocation();
     const userId = toUuidOrNull(req.user?.id);
     const items = await query(`SELECT * FROM checkin_items WHERE session_id = $1 AND removed_at IS NULL`, [req.params.id]);
-    const prepared: { sku: string; colourCode: string; qty: number; item: any }[] = [];
+    const prepared: { sku: string; colourCode: string; qty: number; item: any; aliasOf: string | null }[] = [];
     for (const item of items.rows) {
-      const sku = item.medusa_sku || item.nw_code;
-      prepared.push({ sku, colourCode: await resolveColourCode(sku, item.colour), qty: item.quantity_scanned, item });
+      // A line scanned under an alias (Bisley's AOC2A for our AOC2E) is booked under our product.
+      const { sku, aliasOf } = await stockSku(item.medusa_sku || item.nw_code);
+      prepared.push({ sku, colourCode: await resolveColourCode(sku, item.colour), qty: item.quantity_scanned, item, aliasOf });
     }
 
     const client = await getPool().connect();
@@ -526,6 +528,7 @@ router.post('/sessions/:id/complete', authMiddleware, async (req: AuthRequest, r
         return res.status(400).json({ error: 'Session is already complete' });
       }
       for (const p of prepared) {
+        if (p.aliasOf) await client.query(`UPDATE checkin_items SET medusa_sku = $2 WHERE id = $1`, [p.item.id, p.sku]);
         await client.query(
           `INSERT INTO warehouse_inventory (location_id, product_sku, colour_code, quantity, liability_status, created_at, updated_at)
            VALUES ($1, $2, $3, $4, 'Bisley', NOW(), NOW())
@@ -536,14 +539,14 @@ router.post('/sessions/:id/complete', authMiddleware, async (req: AuthRequest, r
         if (userId) {
           await client.query(
             `INSERT INTO warehouse_movements (movement_type, location_id, product_sku, colour_code, quantity, notes, performed_by, checkin_session_id)
-             VALUES ('RECEIVE', $1, $2, $3, $4, 'Checked in to holding bay', $5, $6)`,
-            [holdingLocationId, p.sku, p.colourCode, p.qty, userId, req.params.id]
+             VALUES ('RECEIVE', $1, $2, $3, $4, $7, $5, $6)`,
+            [holdingLocationId, p.sku, p.colourCode, p.qty, userId, req.params.id, p.aliasOf ? `Checked in to holding bay (scanned as ${p.aliasOf})`.slice(0, 250) : 'Checked in to holding bay']
           );
         }
         await client.query(
           `INSERT INTO requires_location_queue (session_id, order_id, nw_code, colour, medusa_sku, quantity, location_id, status, assigned_by, assigned_at, stocked_at, created_at, updated_at)
            VALUES ($1, $2, $3, $4, $5, $6, $7, 'STOCKED', $8, NOW(), NOW(), NOW(), NOW())`,
-          [req.params.id, session.rows[0].order_id, p.item.nw_code, p.item.colour, p.item.medusa_sku, p.qty, holdingLocationId, req.user?.email || 'warehouse']
+          [req.params.id, session.rows[0].order_id, p.item.nw_code, p.item.colour, p.aliasOf ? p.sku : p.item.medusa_sku, p.qty, holdingLocationId, req.user?.email || 'warehouse']
         );
         syncedSkus.add(p.sku);
       }
