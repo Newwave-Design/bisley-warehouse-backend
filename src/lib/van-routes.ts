@@ -17,6 +17,7 @@ import {
   HEAVY_KG, LUTON, addLoads, bestOrder, clockTime, fitInVan, loadOf, parseClock, planRoutes, quoteInsertion, routeTiming, unloadMinutes,
   type Fit, type Load, type LoadItem, type PlanRoute, type PlanStop, type Quote, type Shift, type VanSpec,
 } from './van-planner.js';
+import { zoneOf } from './van-zones.js';
 import { departureBlock, ukToday } from './van-departure.js';
 import { vanLabelZpl, vanLabels, labelDay, type VanLabel } from './van-label.js';
 import { WAREHOUSE_COLLECTION } from './warehouse-address.js';
@@ -214,6 +215,8 @@ export interface RouteView {
   departedAt: string | null;
   /** Why it cannot be marked as left yet; empty when it can, or when it already has. */
   departBlock: string;
+  /** Day-run zones of its stops. More than one means the run crosses zones. */
+  zones: string[];
   startTime: string;
   shiftMinutes: number;
   breakMinutes: number;
@@ -244,6 +247,8 @@ export interface RouteView {
 }
 
 export interface Candidate extends Drop {
+  /** Day-run zone, or null when it is not a day run. */
+  zone: string | null;
   pickListId: string;
   located: boolean;
   /** Essentials, Plan Files or a tall Fern unit, or an order with stock in that is only waiting for a box. */
@@ -602,6 +607,7 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
       van,
       notes: text(row.notes),
       stops: stopViews,
+      zones: [...new Set(stopViews.map((stop) => zoneOf(stop.postcode)).filter((zone): zone is string => Boolean(zone)))],
       load,
       fit,
       totals: {
@@ -691,12 +697,15 @@ export async function loadCandidates(filter: { all?: boolean; pickListIds?: stri
     const place = places.get(drop.postcode);
     if (place) minutes.set(drop.pickListId!, Math.round((estimateDrive(depot, place).seconds / 60) * driveFactor()));
   }
+  // Oldest orders first.
+  list.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
   return list.map((drop) => {
     const ready = state.get(drop.pickListId!) || readiness(undefined);
     return {
       ...drop,
       pickListId: drop.pickListId!,
       located: places.has(drop.postcode),
+      zone: zoneOf(drop.postcode),
       suggested: drop.ranges.length > 0 || ready.noBox,
       ...ready,
       unloadMinutes: unloadMinutes(drop.load, drop.roomOfChoice),
@@ -1269,19 +1278,19 @@ async function problemFor(routes: RouteView[], extras: { key: string; drop: Drop
   const pointOf = new Map<string, number>();
   const stopOf = new Map<number, string>();
   const stops = new Map<number, PlanStop>();
-  const add = (key: string, postcode: string, load: Load, minutes: number): boolean => {
+  const add = (key: string, postcode: string, load: Load, minutes: number, createdAt?: string | null): boolean => {
     const place = places.get(postcode);
     if (!place) return false;
     list.push(place);
     const point = list.length - 1;
     pointOf.set(key, point);
     stopOf.set(point, key);
-    stops.set(point, { point, load, serviceMinutes: minutes });
+    stops.set(point, { point, load, serviceMinutes: minutes, zone: zoneOf(postcode), age: createdAt ? Date.parse(createdAt) : undefined });
     return true;
   };
   const planRoutesList: PlanRoute[] = routes.map((route) => {
     const order: number[] = [];
-    for (const stop of route.stops) if (add(stop.id, stop.postcode, stop.load, stop.unloadMinutes)) order.push(pointOf.get(stop.id)!);
+    for (const stop of route.stops) if (add(stop.id, stop.postcode, stop.load, stop.unloadMinutes, (stop as { createdAt?: string | null }).createdAt)) order.push(pointOf.get(stop.id)!);
     return {
       id: route.id,
       van: route.van,
@@ -1291,7 +1300,7 @@ async function problemFor(routes: RouteView[], extras: { key: string; drop: Drop
   });
   const unlocated: string[] = [];
   for (const extra of extras) {
-    if (!add(extra.key, extra.drop.postcode, extra.drop.load, unloadMinutes(extra.drop.load, extra.drop.roomOfChoice))) unlocated.push(extra.key);
+    if (!add(extra.key, extra.drop.postcode, extra.drop.load, unloadMinutes(extra.drop.load, extra.drop.roomOfChoice), (extra.drop as { createdAt?: string | null }).createdAt)) unlocated.push(extra.key);
   }
   let matrix: DriveMatrix;
   if (opts.estimateOnly) {
@@ -1450,15 +1459,10 @@ export async function plan(input: PlanInput, actor: string): Promise<PlanOutcome
     for (;;) {
       const check = quoteInsertion({ ...planRoute, order }, [], real.stops, real.drive);
       if (check.fits) break;
-      // Drop the new stop whose removal saves the most time.
+      // Drop the newest of the new orders, so the oldest keep their place.
       const removable = order.filter((point) => !fixed.has(point));
       if (!removable.length) break;
-      let worst = removable[0];
-      let least = Infinity;
-      for (const point of removable) {
-        const without = quoteInsertion({ ...planRoute, order: order.filter((entry) => entry !== point) }, [], real.stops, real.drive);
-        if (without.workMinutes < least) { least = without.workMinutes; worst = point; }
-      }
+      const worst = removable.reduce((newest, point) => ((real.stops.get(point)?.age ?? Infinity) > (real.stops.get(newest)?.age ?? Infinity) ? point : newest));
       order = order.filter((entry) => entry !== worst);
       unplaced.set(real.stopOf.get(worst)!, check.reasons[0] || 'No room on the van');
       order = bestOrder(order, real.drive);
