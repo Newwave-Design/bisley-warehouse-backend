@@ -35,6 +35,7 @@ import { ensureScanInputColumn } from '../../lib/scan-columns.js';
 import { ensureReconcileTable } from '../../lib/reconcile.js';
 import { idempotent } from '../../lib/idempotency.js';
 import { resolveScan } from '../../lib/resolve-scan.js';
+import { ReassignError, reassignScan } from '../../lib/reassign-scan.js';
 import { applyLineEditToScans } from '../../lib/stock-in-edit.js';
 
 /**
@@ -497,6 +498,29 @@ router.patch('/sessions/:id/scans/:scanId', authMiddleware, async (req: AuthRequ
   } catch (err) {
     logger.error(`Failed to change scan quantity: ${err instanceof Error ? err.message : JSON.stringify(err)}`);
     res.status(500).json({ error: 'Failed to change scan quantity' });
+  }
+});
+
+/** POST /api/stock-in/sessions/:id/scans/:scanId/reassign { sku } — the scan was the wrong product */
+router.post('/sessions/:id/scans/:scanId/reassign', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    await ensureScanInputColumn();
+    await ensureReconcileTable();
+    const done = await reassignScan({
+      sessionId: req.params.id,
+      scanId: req.params.scanId,
+      sku: String(req.body?.sku ?? ''),
+      by: req.user?.email ?? null,
+      userId: toUuidOrNull(req.user?.id),
+      holdingLocationId: await getHoldingLocation(),
+    });
+    logger.info(`[stock-in] ${req.user?.email} corrected ${done.units}x ${done.old_sku} to ${done.sku} (code ${done.barcode ?? 'none'})`);
+    res.json({ success: true, ...done });
+    if (done.completed) void stockArrived([done.old_sku, done.sku]);
+  } catch (err) {
+    if (err instanceof ReassignError) return res.status(err.status).json({ error: err.message });
+    logger.error(`Failed to reassign scan: ${err instanceof Error ? err.message : JSON.stringify(err)}`);
+    res.status(500).json({ error: 'Failed to change the product. Nothing was changed.' });
   }
 });
 
