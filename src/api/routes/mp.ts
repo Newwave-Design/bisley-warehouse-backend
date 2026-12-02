@@ -9,6 +9,7 @@ import { actorName, shipBookedPickList } from '../../lib/pick-list-events.js';
 import { fulfillPickListInMedusa } from '../../lib/medusa-fulfillment.js';
 import { takeStockForBookedCollection } from '../../lib/collection-stock.js';
 import { mpCartonLabels, mpDay } from '../../lib/mp.js';
+import { vanCollections } from '../../lib/mp-van.js';
 
 const router = express.Router();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -35,6 +36,8 @@ type MpConsignment = {
   sentAt: string | null;
   bookingIds: string[];
   cartons: Carton[];
+  /** Set when the order is on one of our van routes, which is where it is changed and marked as left. */
+  van?: { routeId: string; run: string; drop: number };
 };
 
 /** Every MP booking that is not cancelled, one consignment per order and collected state. */
@@ -108,6 +111,45 @@ async function loadConsignments(filter: { view?: string; pickListIds?: string[] 
   return list;
 }
 
+/** Orders on coming vans, in the same shape as the booked ones. One carton row per unit ordered. */
+async function loadVanConsignments(booked: Set<string>): Promise<MpConsignment[]> {
+  const stops = (await vanCollections()).filter((stop) => !booked.has(stop.pickListId));
+  if (!stops.length) return [];
+  const orderIds = stops.map((stop) => stop.pickListId);
+  const [orders, lines] = await Promise.all([
+    query('SELECT id, pick_list_number, customer_name, shipping_address FROM pick_lists WHERE id = ANY($1::uuid[])', [orderIds]),
+    query(
+      `SELECT pick_list_id, product_sku, item_title, quantity_required FROM pick_list_items
+        WHERE pick_list_id = ANY($1::uuid[]) AND NOT COALESCE(is_archived, false) ORDER BY line_number`,
+      [orderIds],
+    ),
+  ]);
+  const byId = new Map((orders.rows as any[]).map((row) => [row.id, row]));
+  return stops.map((stop) => {
+    const row = byId.get(stop.pickListId) || {};
+    const address = (row.shipping_address && typeof row.shipping_address === 'object' ? row.shipping_address : {}) as Record<string, string>;
+    const person = `${address.first_name || ''} ${address.last_name || ''}`.trim() || row.customer_name || '';
+    return {
+      key: `${stop.pickListId}:van`,
+      pickListId: stop.pickListId,
+      pickListNumber: row.pick_list_number || '',
+      orderNumber: String(row.pick_list_number || '').match(/^PL-\d{8}-0*(\d+)/i)?.[1] || row.pick_list_number || '',
+      customerName: person,
+      addressLines: [address.company && address.company !== person ? address.company : '', address.address_1, address.address_2, [address.city, address.province].filter(Boolean).join(', ')].filter(Boolean) as string[],
+      postcode: String(address.postal_code || '').toUpperCase(),
+      phone: String(address.phone || ''),
+      notes: '',
+      collectionDate: stop.date,
+      queuedAt: null,
+      sentAt: null,
+      bookingIds: [],
+      cartons: (lines.rows as any[]).filter((line) => line.pick_list_id === stop.pickListId).flatMap((line) =>
+        Array.from({ length: Math.max(1, Number(line.quantity_required) || 1) }, () => ({ sku: String(line.product_sku || ''), title: String(line.item_title || line.product_sku || '') }))),
+      van: { routeId: stop.routeId, run: stop.run, drop: stop.drop },
+    };
+  });
+}
+
 function labelsFor(group: MpConsignment): string[] {
   return mpCartonLabels({
     orderNumber: group.orderNumber,
@@ -135,10 +177,31 @@ function fail(res: Response, what: string, error: unknown) {
   if (!res.headersSent) res.status(500).json({ error: `Could not ${what}` });
 }
 
+/**
+ * GET /api/mp/pick: what the handheld's Pick MP list shows. Every order MP is coming for that has not gone yet,
+ * from the van routes and from orders booked with MP.
+ */
+router.get('/pick', authMiddleware, async (_req: AuthRequest, res: Response) => {
+  try {
+    const booked = await loadConsignments({ view: 'queued' });
+    const onBooking = new Set(booked.map((group) => group.pickListId));
+    const orders = [
+      ...booked.map((group) => ({ pickListId: group.pickListId, date: group.collectionDate || '', run: '', drop: 0 })),
+      ...(await vanCollections()).filter((stop) => !onBooking.has(stop.pickListId)).map(({ pickListId, date, run, drop }) => ({ pickListId, date, run, drop })),
+    ];
+    return res.json({ orders });
+  } catch (error) {
+    return fail(res, 'load the MP pick list', error);
+  }
+});
+
 /** GET /api/mp/queue?view=queued|sent */
 router.get('/queue', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
-    return res.json({ consignments: await loadConsignments({ view: req.query.view === 'sent' ? 'sent' : 'queued' }) });
+    const sent = req.query.view === 'sent';
+    const consignments = await loadConsignments({ view: sent ? 'sent' : 'queued' });
+    if (!sent) consignments.push(...await loadVanConsignments(new Set(consignments.map((group) => group.pickListId))));
+    return res.json({ consignments });
   } catch (error) {
     return fail(res, 'load the MP queue', error);
   }
