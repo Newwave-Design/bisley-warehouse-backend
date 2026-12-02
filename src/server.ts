@@ -69,6 +69,8 @@ import barcodeTestRoutes from './api/routes/barcode-test.js';
 import apcPreviewRoutes from './api/routes/apc-preview.js';
 import royalMailRoutes from './api/routes/royal-mail.js';
 import sgkRoutes from './api/routes/sgk.js';
+import vanRoutesRoutes from './api/routes/van-routes.js';
+import { ensureVanRoutes } from './lib/van-routes.js';
 import shippingOptionsRoutes from './routes/shipping-options.js';
 import { createNotificationOnce } from './lib/notifications.js';
 import { reconcileOrders, syncOpenOrders } from './api/routes/webhooks.js';
@@ -173,6 +175,7 @@ app.use('/api/barcode-test', barcodeTestRoutes);
 app.use('/api/apc', apcPreviewRoutes);
 app.use('/api/royal-mail', royalMailRoutes);
 app.use('/api/sgk', sgkRoutes);
+app.use('/api/van-routes', vanRoutesRoutes);
 app.use('/api', shippingOptionsRoutes);
 
 // 404 handler
@@ -251,6 +254,12 @@ async function start() {
       await ensurePurchaseOrders();
     } catch (poError) {
       console.warn('⚠️  Purchase orders bootstrap warning:', (poError as Error).message);
+    }
+
+    try {
+      await ensureVanRoutes();
+    } catch (vanError) {
+      console.warn('⚠️  Van routes bootstrap warning:', (vanError as Error).message);
     }
 
     try {

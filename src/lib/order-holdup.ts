@@ -41,6 +41,8 @@ export interface HoldupOrder {
   namedDelivery: string | null;
   flagNote: string | null;
   lines: HoldupLine[];
+  /** On one of our own vans. The named delivery is then the van's date, and no carton is needed when unpackaged. */
+  van?: { date: string; name: string; unpackaged: boolean } | null;
 }
 
 export interface PackNeed { code: string; name: string; kind: 'box' | 'tray' | 'sleeve'; qty: number }
@@ -62,6 +64,8 @@ export interface Holdup {
   /** Older orders still to be picked that are ready now, and how many of those are already on a pick list. */
   queue: { ready_ahead: number; on_pick_list_ahead: number } | null;
   flag_note: string | null;
+  /** Set when the order is planned onto one of our own vans. */
+  van?: { date: string; name: string } | null;
 }
 
 const STARTED = new Set(['IN_PROGRESS', 'PICKED', 'PACKING', 'PACKED', 'LABEL_PRINTED']);
@@ -175,6 +179,7 @@ export function describeHoldup(order: HoldupOrder, ctx: HoldupContext): Holdup {
     stage_label: STAGE_LABEL[stage],
     on_pick_list: stage === 'to_pick' || stage === 'picking',
     flag_note: order.flagNote,
+    van: order.van ? { date: order.van.date, name: order.van.name } : null,
   };
   if (stage === 'shipped' || stage === 'cancelled') {
     return { ...base, ready: false, headline: STAGE_LABEL[stage], waiting_on: [], queue: null };
@@ -193,7 +198,8 @@ export function describeHoldup(order: HoldupOrder, ctx: HoldupContext): Holdup {
       orders_ahead: ctx.ordersAheadForSku(order.id, line.sku),
     });
   }
-  for (const need of packNeeds(order)) {
+  // A van load with no carton is not held up by packaging.
+  for (const need of order.van?.unpackaged ? [] : packNeeds(order)) {
     const held = need.kind === 'box'
       ? order.lines.reduce((sum, line) => sum + (ctx.boxHolds[line.itemId]?.[need.code] || 0), 0)
       : Math.min(need.qty, Math.max(0, ctx.freePack(order.id, need.code)));
@@ -209,7 +215,10 @@ export function describeHoldup(order: HoldupOrder, ctx: HoldupContext): Holdup {
   const queue = stage === 'planning' || stage === 'to_pick'
     ? { ready_ahead: ctx.readyAhead, on_pick_list_ahead: ctx.onPickListAhead }
     : null;
-  return { ...base, ready, headline: headlineFor(stage, waiting, queue), waiting_on: waiting, queue };
+  const headline = headlineFor(stage, waiting, queue);
+  // The van's date is stored as the named delivery, so say van where the wording would say named delivery.
+  const vanHeadline = order.van ? headline.replace('Held for named delivery on', `Going on our own van (${order.van.name}) on`).replace(/it is picked for the (.+) collection\.$/, 'it is picked on $1.') : headline;
+  return { ...base, ready, headline: vanHeadline, waiting_on: waiting, queue };
 }
 
 function headlineFor(stage: HoldupStage, waiting: Holdup['waiting_on'], queue: Holdup['queue']): string {
@@ -294,7 +303,22 @@ export async function loadHoldups(ids: string[]): Promise<Record<string, Holdup>
   const packed = await attachPackaging(listIds.map((id) => grouped.get(id) || []));
   const boxHolds = await boxHoldsForItems(listIds);
 
+  // Orders planned onto our own vans. The table is made by the van routes module; without it nothing is on a van.
+  const vans = new Map<string, { date: string; name: string; unpackaged: boolean }>();
+  try {
+    const onVan = await query(
+      `SELECT s.pick_list_id, s.unpackaged, r.name, to_char(r.route_date, 'YYYY-MM-DD') AS date
+         FROM van_route_stops s JOIN van_routes r ON r.id = s.route_id
+        WHERE s.pick_list_id = ANY($1::uuid[])`,
+      [listIds],
+    );
+    for (const row of onVan.rows) vans.set(row.pick_list_id, { date: row.date, name: row.name, unpackaged: row.unpackaged !== false });
+  } catch {
+    // No van tables yet.
+  }
+
   const orders: HoldupOrder[] = lists.map((list, index) => ({
+    van: vans.get(list.id) || null,
     id: list.id,
     number: list.pick_list_number || '',
     status: list.status,

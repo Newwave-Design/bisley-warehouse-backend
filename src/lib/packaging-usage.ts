@@ -32,6 +32,8 @@ const CONSUME = `
     WHERE pl.id = ANY($1::uuid[])
       AND pl.status = 'DISPATCHED'
       AND NOT COALESCE(pl.is_sandbox, false)
+      -- Shipped on our own van without a carton: no box was used.
+      AND NOT COALESCE((to_jsonb(pl)->>'ships_unpackaged')::boolean, false)
       AND NOT COALESCE(pli.is_custom, false)
       AND CASE WHEN pli.quantity_picked > 0 THEN pli.quantity_picked ELSE pli.quantity_required END > 0
   ),
@@ -125,6 +127,7 @@ export async function consumeOutstandingShipmentBoxes(createdBy?: string | null)
      FROM pick_lists pl
      WHERE pl.status = 'DISPATCHED'
        AND NOT COALESCE(pl.is_sandbox, false)
+       AND NOT COALESCE((to_jsonb(pl)->>'ships_unpackaged')::boolean, false)
        AND NOT EXISTS (
          SELECT 1 FROM packaging_stock_movements m
          WHERE m.pick_list_id = pl.id

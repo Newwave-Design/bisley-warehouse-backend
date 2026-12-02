@@ -24,6 +24,7 @@ import { isWorkingDay, isWorkingIsoDay } from '../../lib/working-days.js';
 import { sgkOrderNo } from '../../lib/sgk.js';
 import { sgkLabelsForBooking } from './sgk.js';
 import { isWhiteGlove, WHITE_GLOVE_MESSAGE } from '../../lib/delivery-services.js';
+import { ordersOnVans } from '../../lib/van-routes.js';
 
 function randomBatch(): string {
   return Math.random().toString(16).slice(2, 10).padEnd(8, '0');
@@ -789,6 +790,11 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
   if (returning && /^[0-9a-f-]{36}$/i.test(pickListId)) courier = await deliveredCourier(pickListId);
   if (!returning && courier !== 'SGK' && /^[0-9a-f-]{36}$/i.test(pickListId) && (await isWhiteGlove(pickListId))) {
     return res.status(409).json({ error: WHITE_GLOVE_MESSAGE });
+  }
+  // An order planned onto one of our own vans is not also sent with a carrier.
+  if (!returning && /^[0-9a-f-]{36}$/i.test(pickListId)) {
+    const van = (await ordersOnVans([pickListId]).catch(() => ({} as Record<string, { name: string; date: string }>)))[pickListId];
+    if (van) return res.status(409).json({ error: `This order is on our own van (${van.name}, ${van.date}). Take it off the van in Van routes before booking a carrier.` });
   }
   if (process.env.WAREHOUSE_ENV === 'staging' && courier !== 'DX') {
     return res.status(409).json({ error: 'Staging can book DX on the UAT service only.' });
