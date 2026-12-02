@@ -285,7 +285,7 @@ export async function fulfillPickListInMedusa(pickListId: string, options?: { sh
   const hasLink = String(pickList.tracking_number || '').trim() !== '' && String(pickList.tracking_url || '').trim() !== '';
   const courier = String(pickList.booking_courier || pickList.carrier || '').trim().toUpperCase();
   // SGK has no tracking feed: the shop order waits until the SGK queue is marked sent.
-  if (courier === 'SGK' && !pickList.booking_sent_at) return { ok: true, skipped: true };
+  if ((courier === 'SGK' || courier === 'MP') && !pickList.booking_sent_at) return { ok: true, skipped: true };
   const waitsForCarrier = (courier === 'APC' || courier === 'DX' || courier === 'PROOVIA') && !pickList.shop_shipped_at;
   let ship = hasLink || options?.ship !== false;
   if (waitsForCarrier) {
