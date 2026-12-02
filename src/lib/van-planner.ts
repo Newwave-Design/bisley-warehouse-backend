@@ -122,10 +122,12 @@ export function fitInVan(van: VanSpec, load: Load): Fit {
   return { ok: reasons.length === 0, reasons, weightPct, floorPct, volumePct };
 }
 
-/** Minutes at the door: a base, a little per piece, more per heavy piece, more again for room of choice. */
-export function unloadMinutes(load: Load, roomOfChoice = false): number {
-  const minutes = 10 + 2 * load.pieces + 4 * load.heavyPieces + (roomOfChoice ? 10 : 0);
-  return Math.min(90, minutes);
+/** Minutes allowed at each drop. */
+export const DROP_MINUTES = 10;
+
+/** Minutes at the door: the same for every drop, whatever is on it. A stop's own unload_minutes overrides it. */
+export function unloadMinutes(_load?: Load, _roomOfChoice = false): number {
+  return DROP_MINUTES;
 }
 
 /** Drive minutes from one point to another. Point 0 is the warehouse. */

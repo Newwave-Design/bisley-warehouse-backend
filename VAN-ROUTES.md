@@ -10,7 +10,7 @@ Code: `src/lib/van-planner.ts` (the rules, no database), `src/lib/drive-times.ts
 - **Heavy items are not stacked**: anything 30 kg or more stands on the van floor and nothing heavy goes on top of anything. Lighter items may go on top. A van is full when the heavy items need more than 85% of the floor, the load is over the payload, or it fills more than 70% of the box.
 - **The van**: a Luton, 4000 x 2000 x 2200 mm inside, 1000 kg payload. Each route keeps its own size, so a different van can be set.
 - **Sizes** are the product's own weight and size (unpackaged), from the catalogue. An item with none on file is assumed heavy and the stop says so.
-- **Time at the door**: 10 minutes, plus 2 per piece, plus 4 per heavy piece, plus 10 for room of choice. Set `unload_minutes` on a stop to override it.
+- **Time at the door**: 10 minutes a drop. Set `unload_minutes` on a stop to override it.
 - **Zones**: each van is filled from one day-run zone (postcode areas in `src/lib/van-zones.ts`), oldest orders first. A van that already has stops keeps to their zone; an empty van takes the zone of the oldest order it can make. Vans are filled one at a time, earliest date first. The Highlands, islands, Northern Ireland and unreadable postcodes are never placed automatically. Adding by hand is not restricted.
 - **A customer who has been told a date keeps it**: a replan never moves their stop. Moving it by hand is allowed and flags the stop `retell`.
 

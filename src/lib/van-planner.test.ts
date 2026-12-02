@@ -42,10 +42,10 @@ test('the van refuses a load over its payload and an item taller than the box', 
   assert.match(fitInVan(LUTON, loadOf([{ ...cabinet, heightMm: 2400 }])).reasons[0], /tall/)
 })
 
-test('unloading takes longer with heavy pieces and room of choice', () => {
+test('every drop is allowed ten minutes', () => {
   assert.equal(unloadMinutes(EMPTY_LOAD), 10)
-  assert.equal(unloadMinutes(loadOf([cabinet])), 16)
-  assert.equal(unloadMinutes(loadOf([cabinet]), true), 26)
+  assert.equal(unloadMinutes(loadOf([cabinet])), 10)
+  assert.equal(unloadMinutes(loadOf([cabinet]), true), 10)
 })
 
 test('a full day has a 30 minute break near the middle and is held to 8 hours of work', () => {
