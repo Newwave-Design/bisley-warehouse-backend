@@ -19,6 +19,13 @@ export class ForceAddError extends Error {
   }
 }
 
+/**
+ * How old the stored holds may be and still serve as the "before" picture of a forced add.
+ * The holds are rebuilt after every stock or order change and each time the desk loads its lists, so a rebuild from the
+ * last two minutes is what the desk is looking at. Only an older one is rebuilt before the comparison.
+ */
+const BEFORE_MAX_AGE_MS = 120_000;
+
 /** Past picking: adding an item means it has to be picked, and packed again. */
 const BACK_TO_PICKING = ['PICKED', 'PACKING', 'PACKED', 'LABEL_PRINTED'];
 
@@ -26,18 +33,17 @@ interface HoldRow { item_id: string; pick_list_id: string; pick_list_number: str
 
 /** Every open order's reservation, as it stands: stock by SKU and boxes by box code. */
 async function holdSnapshot(): Promise<{ stock: Map<string, HoldRow>; boxes: Map<string, HoldRow> }> {
-  const stock = await query(
+  const [stock, boxes] = await Promise.all([query(
     `SELECT h.pick_list_item_id AS item_id, pl.id AS pick_list_id, pl.pick_list_number, pl.customer_name, h.sku, h.qty
        FROM order_stock_holds h JOIN pick_list_items pli ON pli.id = h.pick_list_item_id JOIN pick_lists pl ON pl.id = pli.pick_list_id`
-  );
-  const boxes = await query(
+  ), query(
     `SELECT h.pick_list_item_id AS item_id, pl.id AS pick_list_id, pl.pick_list_number, pl.customer_name,
             COALESCE(pi.name, pi.code, h.packaging_item_id::text) AS sku, h.qty
        FROM order_box_holds h
        JOIN pick_list_items pli ON pli.id = h.pick_list_item_id
        JOIN pick_lists pl ON pl.id = pli.pick_list_id
        LEFT JOIN packaging_items pi ON pi.id = h.packaging_item_id`
-  );
+  )]);
   const key = (row: HoldRow) => `${row.item_id}\n${row.sku}`;
   return {
     stock: new Map((stock.rows as HoldRow[]).map((row) => [key(row), { ...row, qty: Number(row.qty) }])),
@@ -107,7 +113,7 @@ export async function forceAdd(input: { pickListId: string; sku: string; quantit
   if (list.label_printed_at) warnings.push('A label has already been printed for this order. Reprint it once the new item is packed.');
 
   await ensureForcedColumns();
-  await ensureStockHolds(true);
+  await ensureStockHolds(false, BEFORE_MAX_AGE_MS);
   const before = await holdSnapshot();
 
   const existing = await query(
@@ -217,7 +223,7 @@ export async function forcePlan(input: { pickListId: string; actor: string; note
   if (list.deferred_at) warnings.push('The order was on hold. It has been taken off hold.');
 
   await ensureForcedColumns();
-  await ensureStockHolds(true);
+  await ensureStockHolds(false, BEFORE_MAX_AGE_MS);
   const before = await holdSnapshot();
 
   const marked = await query(

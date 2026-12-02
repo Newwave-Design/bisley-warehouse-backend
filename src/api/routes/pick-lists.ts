@@ -654,7 +654,10 @@ router.patch('/:pickListId/shipping-address', authMiddleware, async (req: AuthRe
 router.post('/:pickListId/force-add', authMiddleware, requirePermission('manage_operations'), async (req: AuthRequest, res: Response) => {
   try {
     const actor = String(req.headers['x-actor'] || '').trim().slice(0, 120) || actorName(req.user);
-    return res.status(201).json(await forceAdd({ pickListId: req.params.pickListId, sku: String(req.body?.sku || ''), quantity: Number(req.body?.quantity), actor, note: req.body?.note ? String(req.body.note) : undefined }));
+    const started = Date.now();
+    const added = await forceAdd({ pickListId: req.params.pickListId, sku: String(req.body?.sku || ''), quantity: Number(req.body?.quantity), actor, note: req.body?.note ? String(req.body.note) : undefined });
+    console.log(`[force-add] force-add took ${Date.now() - started} ms`);
+    return res.status(201).json(added);
   } catch (error) {
     if (error instanceof ForceAddError) return res.status(error.status).json({ error: error.message });
     console.error('Force add failed', error);
@@ -671,7 +674,10 @@ router.post('/:pickListId/force-add', authMiddleware, requirePermission('manage_
 router.post('/:pickListId/force-plan', authMiddleware, requirePermission('manage_operations'), async (req: AuthRequest, res: Response) => {
   try {
     const actor = String(req.headers['x-actor'] || '').trim().slice(0, 120) || actorName(req.user);
-    return res.status(201).json(await forcePlan({ pickListId: req.params.pickListId, actor, note: req.body?.note ? String(req.body.note) : undefined }));
+    const started = Date.now();
+    const planned = await forcePlan({ pickListId: req.params.pickListId, actor, note: req.body?.note ? String(req.body.note) : undefined });
+    console.log(`[force-add] force-plan took ${Date.now() - started} ms`);
+    return res.status(201).json(planned);
   } catch (error) {
     if (error instanceof ForceAddError) return res.status(error.status).json({ error: error.message });
     console.error('Force plan failed', error);

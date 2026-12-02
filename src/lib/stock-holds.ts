@@ -199,6 +199,18 @@ async function computeHolds(): Promise<void> {
   });
   const byId = new Map(lines.map((line) => [line.itemId, line]));
 
+  // Scans and claims do not depend on each other, so they are read together.
+  const claimsRead = lines.length
+    ? query(
+        `SELECT pick_list_item_id, from_pick_list_item_id, sku, qty
+           FROM stock_preempts
+          WHERE pick_list_item_id = ANY($1::uuid[])
+            AND from_pick_list_item_id = ANY($1::uuid[])`,
+        [lines.map((line) => line.itemId)]
+      )
+    : null;
+  // A failure is raised where the result is awaited below, not as an unhandled rejection while the scans are read.
+  claimsRead?.catch(() => undefined);
   if (lines.length) {
     const scans = await query(
       `SELECT ps.pick_list_item_id,
@@ -251,14 +263,8 @@ async function computeHolds(): Promise<void> {
   const withKits = applyKitStock(onHand, packs);
 
   const claims: HoldClaim[] = [];
-  if (lines.length) {
-    const claimed = await query(
-      `SELECT pick_list_item_id, from_pick_list_item_id, sku, qty
-         FROM stock_preempts
-        WHERE pick_list_item_id = ANY($1::uuid[])
-          AND from_pick_list_item_id = ANY($1::uuid[])`,
-      [lines.map((line) => line.itemId)]
-    );
+  if (claimsRead) {
+    const claimed = await claimsRead;
     for (const row of claimed.rows) {
       claims.push({
         itemId: row.pick_list_item_id,
@@ -302,15 +308,18 @@ async function computeHolds(): Promise<void> {
   await computeBoxHolds();
 }
 
-/** Rebuilds the holds. A recent rebuild is reused unless force is set. */
-export function ensureStockHolds(force = false): Promise<void> {
+/**
+ * Rebuilds the holds. A recent rebuild is reused unless force is set.
+ * maxAgeMs says how old "recent" may be. A change that is still waiting for its rebuild always gets one.
+ */
+export function ensureStockHolds(force = false, maxAgeMs = 5000): Promise<void> {
   const run = chain.then(async () => {
-    if (!force && Date.now() - lastDone < 5000) return;
-    const timer = stepTimer('stock hold rebuild');
+    if (!force && !timer && Date.now() - lastDone < maxAgeMs) return;
+    const timing = stepTimer('stock hold rebuild');
     try {
       await computeHolds();
     } finally {
-      timer.end();
+      timing.end();
     }
     lastDone = Date.now();
   });

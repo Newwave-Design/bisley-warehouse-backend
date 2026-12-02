@@ -161,7 +161,20 @@ const STOCK_READY = `${DEMAND_PARTS}
   GROUP BY p.pick_list_number
 `;
 
-async function ensureBoxHoldTable(): Promise<void> {
+let boxHoldTable: Promise<void> | null = null;
+
+/** Creates the table once per server start. A failed attempt is tried again on the next call. */
+function ensureBoxHoldTable(): Promise<void> {
+  if (!boxHoldTable) {
+    boxHoldTable = createBoxHoldTable().catch((error) => {
+      boxHoldTable = null;
+      throw error;
+    });
+  }
+  return boxHoldTable;
+}
+
+async function createBoxHoldTable(): Promise<void> {
   await query(`
     CREATE TABLE IF NOT EXISTS order_box_holds (
       pick_list_item_id UUID NOT NULL REFERENCES pick_list_items(id) ON DELETE CASCADE,
