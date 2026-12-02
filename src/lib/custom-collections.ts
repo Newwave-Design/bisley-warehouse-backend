@@ -278,6 +278,7 @@ export async function createCustomCollection(body: Record<string, unknown>, acto
   await ensureCustomCollections();
   const courier = cleanCourier(body.courier);
   const collectionDate = cleanDay(body.collectionDate, 'collection date');
+  const deliveryDate = cleanDay(body.deliveryDate, 'delivery date');
   const pickListId = text(body.pickListId, 40) || null;
   let contact = {
     customerName: text(body.customerName),
@@ -301,10 +302,10 @@ export async function createCustomCollection(body: Record<string, unknown>, acto
     throw new CustomCollectionError(400, 'A one-off job needs a name, address, postcode and items');
   }
   const saved = await query(
-    `INSERT INTO custom_collections (courier, pick_list_id, customer_name, email, phone, address, postcode, items, collection_date, notes, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+    `INSERT INTO custom_collections (courier, pick_list_id, customer_name, email, phone, address, postcode, items, collection_date, notes, created_by, delivery_date)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
      ON CONFLICT DO NOTHING RETURNING id`,
-    [courier, pickListId, contact.customerName, contact.email, contact.phone, contact.address, contact.postcode, items, collectionDate, text(body.notes, 2000), actor],
+    [courier, pickListId, contact.customerName, contact.email, contact.phone, contact.address, contact.postcode, items, collectionDate, text(body.notes, 2000), actor, deliveryDate],
   );
   if (!saved.rows[0]) throw new CustomCollectionError(409, 'This order already has a collection');
   if (pickListId) {

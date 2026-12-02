@@ -9,7 +9,7 @@ import { getPool, query } from '../../db/index.js';
 import { shipCollectionsDueToday } from '../../lib/ship-todays-collections.js';
 import { rememberShipmentTracking } from '../../lib/shipment-tracking.js';
 import { returnStockForCancelledCollection, takeStockForBookedCollection } from '../../lib/collection-stock.js';
-import { actorName, reopenDispatchedPickList, shipBookedPickList } from '../../lib/pick-list-events.js';
+import { actorName, reopenDispatchedPickList, shipBookedPickList, recordPickListEvents } from '../../lib/pick-list-events.js';
 import { fulfillPickListInMedusa } from '../../lib/medusa-fulfillment.js';
 import { fitZpl } from '../../lib/zpl-fit.js';
 import { addDxCollection, addDxConsignment, collectionPhone, deleteDxConsignment, dxConfigured, DxError, fetchDxLabels, quoteDxCollection } from '../../lib/dx-freight.js';
@@ -27,7 +27,7 @@ import { mpLabelsForBooking } from './mp.js';
 import { mpDay } from '../../lib/mp.js';
 import { isWhiteGlove, WHITE_GLOVE_MESSAGE } from '../../lib/delivery-services.js';
 import { ordersOnVans } from '../../lib/van-routes.js';
-import { cancelProoviaOrder, createProoviaOrder, fetchProoviaLabel, ProoviaError, prooviaConfigured, quoteProovia } from '../../lib/proovia.js';
+import { cancelProoviaOrder, createProoviaOrder, deskDate, fetchProoviaLabel, ProoviaError, prooviaConfigured, quoteProovia } from '../../lib/proovia.js';
 import { dropProoviaLabel, isManualProoviaRef, manualDates, manualProoviaQuote, manualProoviaRef, PROOVIA_LABEL_LIMIT, prooviaLabelFormat, readProoviaLabel, saveProoviaLabel } from '../../lib/proovia-manual.js';
 
 function randomBatch(): string {
@@ -867,7 +867,6 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
 
   // Booked on Proovia's own site: only the two dates are recorded, so no box sizes are needed.
   const byHand = courier === 'PROOVIA' && !prooviaConfigured();
-  let deliveryDate: string | null = null;
   const pieces = asList<any>(req.body?.pieces).slice(0, 20).map((piece) => ({
     sku: text(piece?.sku).trim(),
     itemSku: text(piece?.itemSku).trim().slice(0, 120),
@@ -962,6 +961,7 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
     let bookedService = serviceCode;
     let bookedName = serviceName;
     let collectionDate = (returning ? agreedDate : text(req.body?.collectionDate).trim()).slice(0, 40) || null;
+    let deliveryDay = '';
     let savedPieces: { reference: string; trackingNumber: string; title: string; weightKg: string; lengthCm: string; widthCm: string; heightCm: string }[] = [];
     let apcConsignments: { waybill: string; orderNumber: string; pieces: typeof savedPieces }[] = [];
 
@@ -1032,13 +1032,22 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
       }
     } else if (byHand) {
       // Booked on Proovia's own site. Recorded here so the label can be attached and printed.
-      const dates = manualDates(req.body?.collectionDate, req.body?.deliveryDate);
-      if ('error' in dates) return res.status(400).json({ error: dates.error });
-      deliveryDate = dates.delivery;
+      // Any day from today: Proovia is booked on their own site, so no list of days applies here.
+      let dates;
+      try {
+        dates = manualDates(req.body?.collectionDate, req.body?.deliveryDate);
+      } catch (error) {
+        return res.status(400).json({ error: error instanceof Error ? error.message : 'Check the dates' });
+      }
+      if (!dates.collection) return res.status(400).json({ error: 'Choose the Proovia collection date' });
+      if (dates.collection < new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/London' })) {
+        return res.status(400).json({ error: 'The collection date has passed' });
+      }
+      deliveryDay = dates.delivery;
       bookedName = 'Proovia';
       waybill = manualProoviaRef();
       orderNumber = waybill;
-      collectionDate = dates.collection;
+      collectionDate = deskDate(dates.collection);
       savedPieces = pieces.map((piece, index) => ({
         reference: (piece.sku || piece.title || 'Box').slice(0, 30),
         trackingNumber: index === 0 ? waybill : '',
@@ -1334,13 +1343,16 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
         const inserted = await client.query(
           `INSERT INTO collection_bookings
              (pick_list_id, sku, courier, service_code, service_name, waybill, apc_order_number,
-              collection_postcode, delivery_postcode, delivery_summary, pieces, status, collection_date, direction, outcome, driver_notes, delivery_date)
-           VALUES ($1, $2, $12, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, 'booked', $11, $13, $14, $15, $16)
+              collection_postcode, delivery_postcode, delivery_summary, pieces, status, collection_date, direction, outcome, driver_notes)
+           VALUES ($1, $2, $12, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, 'booked', $11, $13, $14, $15)
            RETURNING id, pick_list_id, sku, courier, service_code, service_name, waybill,
                      collection_postcode, delivery_postcode, delivery_summary, pieces, status, collection_date, direction, outcome, driver_notes, sent_at, apc_order_number, delivery_date`,
-          [pickListId, row.sku, bookedService, bookedName || null, row.waybill, row.orderNumber || null, collectionPostcode, deliveryPostcode, summary, JSON.stringify(row.pieces), collectionDate, courier, returning ? 'return' : 'outbound', returning ? outcome : null, courier === 'SGK' ? (text(req.body?.driverNotes).trim().slice(0, 500) || null) : null, deliveryDate]
+          [pickListId, row.sku, bookedService, bookedName || null, row.waybill, row.orderNumber || null, collectionPostcode, deliveryPostcode, summary, JSON.stringify(row.pieces), collectionDate, courier, returning ? 'return' : 'outbound', returning ? outcome : null, courier === 'SGK' ? (text(req.body?.driverNotes).trim().slice(0, 500) || null) : null]
         );
         saved.push(inserted.rows[0]);
+      }
+      if (deliveryDay) {
+        await client.query('UPDATE collection_bookings SET delivery_date = $1 WHERE id = ANY($2::uuid[])', [deliveryDay, saved.map((row) => row.id)]);
       }
       await client.query('COMMIT');
     } catch (error) {
@@ -1452,7 +1464,8 @@ router.get('/bookings', authMiddleware, async (_req: AuthRequest, res: Response)
     const result = await query(
       `SELECT id, pick_list_id, sku, courier, service_code, service_name, waybill,
               collection_postcode, delivery_postcode, delivery_summary, pieces, status, collection_date,
-              direction, outcome, created_at, sent_at, driver_notes, apc_order_number, delivery_date,
+              direction, outcome, created_at, sent_at, driver_notes, apc_order_number,
+              to_char(delivery_date, 'YYYY-MM-DD') AS delivery_date, collected_at,
               EXISTS (SELECT 1 FROM proovia_labels l WHERE l.order_ref = collection_bookings.apc_order_number) AS label_attached
        FROM collection_bookings
        WHERE status <> 'cancelled'
@@ -1463,6 +1476,82 @@ router.get('/bookings', authMiddleware, async (_req: AuthRequest, res: Response)
   } catch (error) {
     console.error('Collection bookings failed', error instanceof Error ? error.message : 'query failed');
     return res.status(500).json({ error: 'Could not load bookings' });
+  }
+});
+
+/** The booking made by hand that these routes change, or null after answering why not. */
+async function handBooking(req: AuthRequest, res: Response) {
+  const id = text(req.params.id);
+  const found = /^[0-9a-f-]{36}$/i.test(id)
+    ? await query('SELECT pick_list_id, apc_order_number, courier, status, collection_date, to_char(delivery_date, \'YYYY-MM-DD\') AS delivery_date, collected_at FROM collection_bookings WHERE id = $1', [id])
+    : { rows: [] };
+  const booking = found.rows[0] as { pick_list_id: string; apc_order_number: string; courier: string; status: string; collection_date: string | null; delivery_date: string | null; collected_at: Date | null } | undefined;
+  if (!booking || booking.status === 'cancelled') {
+    res.status(404).json({ error: 'Unknown booking' });
+    return null;
+  }
+  if (booking.courier !== 'PROOVIA' || !isManualProoviaRef(booking.apc_order_number)) {
+    res.status(409).json({ error: 'Only a Proovia collection booked by hand can be changed here' });
+    return null;
+  }
+  return booking;
+}
+
+/** { collectionDate?, deliveryDate? } for a collection booked by hand. Only what is sent changes. */
+router.patch('/bookings/:id/dates', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const booking = await handBooking(req, res);
+    if (!booking) return;
+    const body = req.body || {};
+    let dates;
+    try {
+      dates = manualDates('collectionDate' in body ? body.collectionDate : booking.collection_date, 'deliveryDate' in body ? body.deliveryDate : booking.delivery_date);
+    } catch (error) {
+      return res.status(400).json({ error: error instanceof Error ? error.message : 'Check the dates' });
+    }
+    if (!dates.collection) return res.status(400).json({ error: 'A collection date is needed' });
+    await query(
+      `UPDATE collection_bookings SET collection_date = $3, delivery_date = $4, updated_at = NOW()
+        WHERE pick_list_id = $1 AND apc_order_number = $2 AND status <> 'cancelled'`,
+      [booking.pick_list_id, booking.apc_order_number, deskDate(dates.collection), dates.delivery || null],
+    );
+    await recordPickListEvents({ ids: [booking.pick_list_id], actor: actorName(req.user), action: 'collection', summary: `Proovia dates: collection ${deskDate(dates.collection)}${dates.delivery ? `, delivery ${deskDate(dates.delivery)}` : ''}` });
+    return res.json({ saved: true });
+  } catch (error) {
+    console.error('Saving Proovia dates failed', error instanceof Error ? error.message : 'query failed');
+    return res.status(500).json({ error: 'Could not save the dates' });
+  }
+});
+
+/** Proovia has taken the goods. Only now does the order ship, stock leave and the shop get told. */
+router.post('/bookings/:id/collected', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const booking = await handBooking(req, res);
+    if (!booking) return;
+    const actor = actorName(req.user);
+    const claimed = await query(
+      `UPDATE collection_bookings SET collected_at = NOW(), collected_by = $3, updated_at = NOW()
+        WHERE pick_list_id = $1 AND apc_order_number = $2 AND status <> 'cancelled' AND collected_at IS NULL RETURNING id`,
+      [booking.pick_list_id, booking.apc_order_number, actor],
+    );
+    if (!claimed.rows.length) return res.status(409).json({ error: 'Already marked collected' });
+    await recordPickListEvents({ ids: [booking.pick_list_id], actor, action: 'collection', summary: 'Proovia collected' });
+    // The order ships and its stock leaves now, not when it was booked.
+    await shipBookedPickList(booking.pick_list_id, actor).catch((error) => {
+      console.warn('Marking the collected order shipped failed', error instanceof Error ? error.message : 'failed');
+    });
+    await takeStockForBookedCollection(booking.pick_list_id, text(req.user?.id)).catch((error) => {
+      console.warn('Removing collected stock failed', error instanceof Error ? error.message : 'failed');
+    });
+    void rememberShipmentTracking(booking.pick_list_id).catch((error) => {
+      console.warn('Saving shipment tracking failed', error instanceof Error ? error.message : 'failed');
+    });
+    const shop = await fulfillPickListInMedusa(booking.pick_list_id).catch((error) => ({ ok: false, error: error instanceof Error ? error.message : 'failed' }));
+    if (!shop.ok) console.warn('Telling the shop about a Proovia collection failed', 'error' in shop ? shop.error : '');
+    return res.json({ collected: true, shopUpdated: shop.ok });
+  } catch (error) {
+    console.error('Marking a Proovia collection collected failed', error instanceof Error ? error.message : 'query failed');
+    return res.status(500).json({ error: 'Could not mark it collected' });
   }
 });
 

@@ -66,6 +66,7 @@ export async function shipCollectionsDueToday(): Promise<string[]> {
        FROM pick_lists pl
        JOIN collection_bookings cb ON cb.pick_list_id = pl.id AND cb.status <> 'cancelled' AND COALESCE(cb.direction, 'outbound') <> 'return'
          AND (cb.courier <> 'MP' OR cb.sent_at IS NOT NULL)
+         AND NOT (COALESCE(cb.apc_order_number, '') LIKE 'PVM-%' AND cb.collected_at IS NULL)
        WHERE pl.status = ANY($1::text[])
          AND NOT pl.is_archived`,
       [PICKED],
