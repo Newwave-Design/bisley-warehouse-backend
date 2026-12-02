@@ -973,8 +973,9 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
       // Nothing is sent from here. The order joins the SGK or MP queue and ships when it is marked sent or collected.
       if (courier === 'MP') {
         try {
-          // On a van, the run's day is the collection day.
-          deliveryDay = manualDates(vanDay || req.body?.collectionDate, req.body?.deliveryDate).delivery || vanDay;
+          // On a van, the run's day is the collection day. A delivery day is kept only when it is a later one.
+          deliveryDay = manualDates(vanDay || req.body?.collectionDate, req.body?.deliveryDate).delivery;
+          if (deliveryDay === vanDay) deliveryDay = '';
         } catch (error) {
           return res.status(400).json({ error: error instanceof Error ? error.message : 'Check the dates' });
         }

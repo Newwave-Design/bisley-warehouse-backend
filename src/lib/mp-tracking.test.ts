@@ -3,25 +3,35 @@ import test from 'node:test';
 import { deliverySlot, trackingPage, trackingStatus, type TrackingView } from './mp-tracking.js';
 
 const view: TrackingView = {
-  orderNumber: '161', items: [{ title: '<Cabinet>', qty: 2 }], town: 'Cardiff', district: 'CF10',
+  orderNumber: '161', items: [{ title: '<Cabinet>', qty: 2, sku: 'CAB' }], address: ['Sam Test', '1 High Street', 'Cardiff', 'CF10 1EP'],
+  driver: { name: 'Mike', phone: '07872319767' }, today: '2026-12-04',
   stop: { outcome: null, left: true, date: '2026-12-04' }, date: '2026-12-04', from: '09:40', to: '11:40',
 };
 
-test('the slot is one hour either side of the planned arrival', () => {
-  assert.deepEqual(deliverySlot('2026-12-04', '10:40'), { date: '2026-12-04', from: '09:40', to: '11:40' });
+test('the window is an hour and a half either side of the planned arrival', () => {
+  assert.deepEqual(deliverySlot('2026-12-04', '10:40'), { date: '2026-12-04', from: '09:10', to: '12:10' });
   assert.deepEqual(deliverySlot('2026-12-04', null), { date: '2026-12-04', from: '', to: '' });
 });
 
 test('the slot shows only while the van is out', () => {
-  assert.equal(trackingStatus(view).slot, 'between 09:40 and 11:40');
+  assert.equal(trackingStatus(view).slot, 'estimated between 09:40 and 11:40');
   assert.equal(trackingStatus({ ...view, stop: { outcome: 'delivered', left: true, date: '2026-12-04' } }).slot, '');
   assert.equal(trackingStatus({ ...view, stop: { outcome: null, left: false, date: '2026-12-07' } }).slot, '');
   assert.equal(trackingStatus({ ...view, stop: null }).heading, 'On its way');
 });
 
+test('a delivery after the van day is scheduled, with its day and window', () => {
+  const status = trackingStatus({ ...view, date: '2026-12-08' });
+  assert.equal(status.heading, 'Scheduled for delivery');
+  assert.equal(status.date, '2026-12-08');
+  assert.equal(status.slot, 'estimated between 09:40 and 11:40');
+});
+
 test('the page escapes order text and copes with a bad link', () => {
   const html = trackingPage(view);
   assert.ok(html.includes('2 × &lt;Cabinet&gt;'));
-  assert.ok(html.includes('Friday 4 December, between 09:40 and 11:40'));
+  assert.ok(html.includes('Friday 4 December, estimated between 09:40 and 11:40'));
+  assert.ok(html.includes('Your driver is Mike - <a href="tel:07872319767">07872319767</a>'));
+  assert.ok(html.includes('1 High Street<br>Cardiff<br>CF10 1EP'));
   assert.ok(trackingPage(null).includes('Link not found'));
 });

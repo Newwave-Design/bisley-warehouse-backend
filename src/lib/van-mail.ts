@@ -2,7 +2,7 @@
  * The email that tells a customer which day the van is coming. Sent through Resend, like the SGK emails.
  * Staging never emails a customer: it sends to VAN_EMAIL_TEST_TO, or refuses when that is not set.
  */
-import { VanRouteError, longDate, type RouteView, type StopView } from './van-routes.js';
+import { VanRouteError, deliveryDay, longDate, type RouteView, type StopView } from './van-routes.js';
 import { clockTime, parseClock } from './van-planner.js';
 
 /** A two hour window around the planned arrival, on the half hour: 10:40 is "between 09:30 and 11:30". */
@@ -15,15 +15,18 @@ export function arrivalWindow(arrive: string | null | undefined, leaves?: string
 }
 
 export function dateEmail(stop: StopView, route: RouteView): { subject: string; text: string } {
-  const [y, m, d] = route.date.split('-').map(Number);
+  const date = deliveryDay(stop, route.date);
+  const [y, m, d] = date.split('-').map(Number);
   const day = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(Date.UTC(y, m - 1, d)));
-  const window = arrivalWindow(stop.timing?.arrive, route.startTime);
+  // The planned arrivals are for the run's delivery day, so an order delivering another day has no time to give.
+  const runDay = route.deliveryDate || route.date;
+  const window = date === runDay ? arrivalWindow(stop.timing?.arrive, route.startTime) : '';
   const first = stop.customerName.split(' ')[0] || 'there';
   const order = stop.pickListNumber ? ` (${stop.pickListNumber})` : '';
   const lines = [
     `Hello ${first},`,
     '',
-    `Your Bisley order${order} will be delivered by our own van on ${day}${window ? `, ${window}` : ''}.`,
+    `Your Bisley order${order} will be delivered ${date === runDay ? 'by our own van ' : ''}on ${day}${window ? `, ${window}` : ''}.`,
     '',
     'What is coming:',
     ...stop.items.map((item) => `  ${item.qty} x ${item.title}`),
@@ -35,7 +38,7 @@ export function dateEmail(stop: StopView, route: RouteView): { subject: string; 
     'Thank you,',
     'Bisley Direct',
   ];
-  return { subject: `Your Bisley delivery on ${longDate(route.date)}`, text: lines.join('\n') };
+  return { subject: `Your Bisley delivery on ${longDate(date)}`, text: lines.join('\n') };
 }
 
 export async function sendDateEmail(stop: StopView, route: RouteView, override?: { subject?: string; text?: string }): Promise<{ to: string; subject: string }> {

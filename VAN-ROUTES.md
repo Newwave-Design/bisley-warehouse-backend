@@ -113,3 +113,16 @@ The customer desk has its own screen for the customer side (Van deliveries: who 
 - No delivery proof (photo or signature) and no tracking link for the customer.
 - No time windows per customer: arrival times are where the stop falls in the run.
 - Returns are not collected by the van.
+
+## Collection date, delivery date and driver
+
+`POST /api/van-routes` and `PATCH /api/van-routes/:id` take:
+
+- `date`: the van day, when the goods are collected.
+- `delivery_date`: when the drops are made, if later. Empty means the van day. It cannot be before `date`.
+- `driver_name` and `driver_phone`: shown to the customer on the tracking page. When either is empty the page shows `MP_DRIVER_NAME` and `MP_DRIVER_PHONE` (defaults Mike, 07872319767).
+
+A route reads back with `date`, `deliveryDate` (null when the same day), `driverName` and `driverPhone`.
+An order given its own delivery date when booked with MP keeps it over the route's.
+
+The tracking link is added to the order when the van is marked as left. Its window is 1.5 hours either side of the planned arrival.

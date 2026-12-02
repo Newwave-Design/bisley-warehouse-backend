@@ -233,7 +233,10 @@ router.get('/count', authMiddleware, async (_req: AuthRequest, res: Response) =>
   }
 });
 
-/** PATCH /api/mp/orders: { pickListIds, collectionDate?, deliveryDate?, notes? }. Only orders still waiting for MP. */
+/**
+ * PATCH /api/mp/orders: { pickListIds, collectionDate?, deliveryDate?, notes? }. Only orders still waiting for MP, except
+ * that the delivery day can also be changed once MP has the goods: that is when they may give it.
+ */
 router.patch('/orders', authMiddleware, async (req: AuthRequest, res: Response) => {
   const pickListIds = ids(req.body?.pickListIds);
   if (!pickListIds.length) return res.status(400).json({ error: 'Choose at least one order' });
@@ -256,11 +259,12 @@ router.patch('/orders', authMiddleware, async (req: AuthRequest, res: Response) 
     sets.push(`driver_notes = $${params.length}`);
   }
   if (!sets.length) return res.status(400).json({ error: 'Nothing to change' });
+  const waiting = 'deliveryDate' in req.body && sets.length === 1 ? '' : 'AND sent_at IS NULL';
   try {
     if ('collectionDate' in req.body || 'deliveryDate' in req.body) {
       const current = await query(
         `SELECT collection_date, to_char(delivery_date, 'YYYY-MM-DD') AS delivery_date FROM collection_bookings
-          WHERE pick_list_id = ANY($1::uuid[]) AND ${LIVE} AND sent_at IS NULL`,
+          WHERE pick_list_id = ANY($1::uuid[]) AND ${LIVE} ${waiting}`,
         [pickListIds],
       );
       const early = (current.rows as { collection_date: string | null; delivery_date: string | null }[]).some((row) => {
@@ -272,7 +276,7 @@ router.patch('/orders', authMiddleware, async (req: AuthRequest, res: Response) 
     }
     const updated = await query(
       `UPDATE collection_bookings SET ${sets.join(', ')}, updated_at = NOW()
-        WHERE pick_list_id = ANY($1::uuid[]) AND ${LIVE} AND sent_at IS NULL RETURNING id`,
+        WHERE pick_list_id = ANY($1::uuid[]) AND ${LIVE} ${waiting} RETURNING id`,
       params,
     );
     if (!updated.rows.length) return res.status(404).json({ error: 'Those orders are not waiting for MP' });
