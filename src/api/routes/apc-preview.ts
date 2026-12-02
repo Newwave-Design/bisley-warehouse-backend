@@ -1556,6 +1556,13 @@ function warmLabel(bookingId: string, format: 'ZPL' | 'PDF') {
   setTimeout(() => labelReady.delete(key), 10 * 60 * 1000);
 }
 
+/** Labels that can change after printing (our own carton labels, a replaced Proovia file) are never kept. */
+const changeable = new WeakSet<object>();
+function always<T extends object>(labels: T): T {
+  changeable.add(labels);
+  return labels;
+}
+
 async function labelsForPrint(bookingId: string, format: 'ZPL' | 'PDF'): Promise<PrintedLabel[]> {
   const key = `${bookingId}:${format}`;
   const ready = labelReady.get(key);
@@ -1566,8 +1573,7 @@ async function labelsForPrint(bookingId: string, format: 'ZPL' | 'PDF'): Promise
     if (labels?.length) return labels;
   }
   const labels = await loadBookingLabels(bookingId, format);
-  // SGK labels carry the driver notes, which can change, so they are built each time.
-  if (labels.length && !labels[0].trackingNumber.includes('OV-')) labelReady.set(key, labels);
+  if (labels.length && !changeable.has(labels)) labelReady.set(key, labels);
   return labels;
 }
 
@@ -1583,18 +1589,18 @@ async function loadBookingLabels(id: string, format: 'ZPL' | 'PDF'): Promise<Pri
   }
   if (booking.courier === 'MP') {
     if (format !== 'ZPL') throw Object.assign(new Error('MP carton labels print on the label printer.'), { status: 409 });
-    return mpLabelsForBooking(id);
+    return always(await mpLabelsForBooking(id));
   }
   if (booking.courier === 'SGK') {
     // SGK's own paperwork is the exported list. These are our carton labels: order number, customer, address, 1/N.
     if (format !== 'ZPL') throw Object.assign(new Error('SGK carton labels print on the label printer.'), { status: 409 });
-    return sgkLabelsForBooking(id);
+    return always(await sgkLabelsForBooking(id));
   }
   const waybill = text(booking.waybill).trim();
   if (booking.courier === 'PROOVIA' && isManualProoviaRef(booking.apc_order_number)) {
     const attached = await readProoviaLabel(text(booking.apc_order_number));
     if (!attached) throw Object.assign(new Error('No Proovia label yet. Attach it on the desk: Picking, Proovia.'), { status: 409 });
-    return [{ trackingNumber: waybill, ...attached }];
+    return always([{ trackingNumber: waybill, ...attached }]);
   }
   if (booking.courier === 'RM') {
     const orderId = Number(text(booking.apc_order_number));
