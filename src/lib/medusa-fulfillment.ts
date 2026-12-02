@@ -1,6 +1,6 @@
 import { query } from '../db/index.js';
 import { parcelOnItsWay } from './carrier-progress.js';
-import { isManualProoviaRef, manualProoviaDue } from './proovia-manual.js';
+import { isManualProoviaRef } from './proovia-manual.js';
 import { medusaGet, medusaPost } from './medusa-client.js';
 import { rootMedusaOrderId } from './order-values.js';
 
@@ -261,10 +261,12 @@ export async function fulfillPickListInMedusa(pickListId: string, options?: { sh
     `SELECT pl.id, pl.medusa_order_id, pl.medusa_fulfillment_id, pl.tracking_number, pl.tracking_url,
             pl.carrier, pl.is_sandbox, pl.status, pl.is_return, pl.shop_shipped_at,
             b.courier AS booking_courier, b.waybill, b.delivery_postcode, b.sent_at AS booking_sent_at,
-            b.apc_order_number AS booking_ref, b.collection_date AS booking_collection_date
+            b.apc_order_number AS booking_ref, b.collection_date AS booking_collection_date,
+            b.collected_at AS booking_collected_at,
+            EXISTS (SELECT 1 FROM custom_collections cc WHERE cc.pick_list_id = pl.id AND cc.status = 'booked') AS waiting_collection
        FROM pick_lists pl
        LEFT JOIN LATERAL (
-         SELECT courier, waybill, delivery_postcode, sent_at, apc_order_number, collection_date
+         SELECT courier, waybill, delivery_postcode, sent_at, apc_order_number, collection_date, collected_at
            FROM collection_bookings
           WHERE pick_list_id = pl.id
             AND status <> 'cancelled'
@@ -286,15 +288,17 @@ export async function fulfillPickListInMedusa(pickListId: string, options?: { sh
   const courier = String(pickList.booking_courier || pickList.carrier || '').trim().toUpperCase();
   // SGK has no tracking feed: the shop order waits until the SGK queue is marked sent.
   if ((courier === 'SGK' || courier === 'MP') && !pickList.booking_sent_at) return { ok: true, skipped: true };
+  // Booked by hand (Proovia here, or on the Collections screen): the shop hears nothing until a person marks it collected.
+  const handBooked = courier === 'PROOVIA' && isManualProoviaRef(pickList.booking_ref);
+  if (pickList.waiting_collection || (handBooked && !pickList.booking_collected_at && !pickList.shop_shipped_at)) {
+    return { ok: true, skipped: true };
+  }
   const waitsForCarrier = (courier === 'APC' || courier === 'DX' || courier === 'PROOVIA') && !pickList.shop_shipped_at;
   let ship = hasLink || options?.ship !== false;
   if (waitsForCarrier) {
     const waybill = String(pickList.waybill || pickList.tracking_number || '').trim();
     const postcode = String(pickList.delivery_postcode || '').trim();
-    // Proovia booked by hand: the customer is told on the collection day, with a link only if the PR number was added.
-    const ready = courier === 'PROOVIA' && isManualProoviaRef(pickList.booking_ref)
-      ? manualProoviaDue(pickList.booking_collection_date)
-      : hasLink && await parcelOnItsWay(courier, waybill, postcode);
+    const ready = handBooked || (hasLink && await parcelOnItsWay(courier, waybill, postcode));
     if (!ready) return { ok: true, skipped: true };
     ship = true;
   }
@@ -380,6 +384,7 @@ export async function syncCollectionOrdersToMedusa(): Promise<void> {
            WHERE b.pick_list_id = pl.id
              AND b.status <> 'cancelled'
              AND COALESCE(b.direction, 'outbound') <> 'return'
+             AND NOT (b.courier = 'PROOVIA' AND COALESCE(b.apc_order_number, '') LIKE 'PVM-%' AND b.collected_at IS NULL AND pl.shop_shipped_at IS NULL)
         )
         AND (
           (
