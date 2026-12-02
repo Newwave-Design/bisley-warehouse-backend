@@ -14,6 +14,7 @@ import { getPool, query } from '../db/index.js';
 import { currentWeekStart } from './weeks.js';
 import { setAuditContext } from './audit.js';
 import { scheduleStockHolds } from './stock-holds.js';
+import { canonicalSku } from './colour-names.js';
 
 interface DemandRow {
   key: string;
@@ -91,7 +92,8 @@ export async function loadPools(db: Db): Promise<Map<string, Pool>> {
       UNION ALL
       SELECT sku, qty AS q FROM stock_adjustments
     ) r WHERE sku IS NOT NULL GROUP BY sku`);
-  for (const r of received.rows) get(r.sku).received = Number(r.q);
+  // Plinths were booked in as PLINTH-{colour} and are sold as MDHP-{colour}: one product, so one pool.
+  for (const r of received.rows) get(/^PLINTH-/i.test(r.sku) ? canonicalSku(r.sku) : r.sku).received += Number(r.q);
 
   const alloc = await db.query(`
     SELECT a.sku,
