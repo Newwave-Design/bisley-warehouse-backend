@@ -131,7 +131,7 @@ The tracking link is added to the order when the van is marked as left. Its wind
 
 A run can be created without `date`. It is named "Pending N", listed first, and takes a normal run name when it first gets a date. Setting `date` to an empty string makes a run pending again.
 
-While a run is pending its orders keep their own delivery day and show on Pick MP without a date. It cannot be booked with MP, marked as left, or have labels marked printed, and its customers cannot be told a date. Quotes and planning skip it unless it is named.
+While a run is pending its orders keep their own delivery day and are not on the scanner's Pick MP list: they appear there once the run has a collection date. On the scanner a van-run order is picked and then queued for collection, with no courier or dates to choose; it stays on its run. It cannot be booked with MP, marked as left, or have labels marked printed, and its customers cannot be told a date. Quotes and planning skip it unless it is named.
 
 `POST /api/van-routes/:id/request-dates` emails MP (`MP_BOOKING_EMAIL`, default Mpservicesltd2020@gmail.com) the postcodes, pieces and weights with a link to `/schedule/<token>`. It needs a PLANNED run with stops, `RESEND_API_KEY`, `VAN_EMAIL_FROM` (or `RESEND_FROM_CONTACT`) and a web address (`MP_TRACKING_BASE_URL` or the Railway domain). Staging sends only to `VAN_EMAIL_TEST_TO`.
 

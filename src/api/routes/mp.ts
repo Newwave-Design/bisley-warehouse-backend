@@ -198,7 +198,8 @@ router.get('/pick', authMiddleware, async (_req: AuthRequest, res: Response) => 
         const stop = onVan.get(group.pickListId);
         return { pickListId: group.pickListId, date: stop?.date || group.collectionDate || '', run: stop?.run || '', drop: stop?.drop || 0, confirmed: true };
       }),
-      ...vans.filter((stop) => !onBooking.has(stop.pickListId)).map(({ pickListId, date, run, drop }) => ({ pickListId, date, run, drop, confirmed: false })),
+      // A run with no collection day yet is not ready to pick.
+      ...vans.filter((stop) => stop.date && !onBooking.has(stop.pickListId)).map(({ pickListId, date, run, drop }) => ({ pickListId, date, run, drop, confirmed: false })),
     ];
     return res.json({ orders });
   } catch (error) {

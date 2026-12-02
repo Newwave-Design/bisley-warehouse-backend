@@ -1474,18 +1474,18 @@ function collectLabels(payload: any): { trackingNumber: string; format: string; 
   return labels;
 }
 
-/** GET /api/apc/bookings/waiting: orders booked with APC and with DX that have not shipped yet, for the menu. */
+/** GET /api/apc/bookings/waiting: orders booked with APC, DX and Proovia that have not shipped yet, for the menu. */
 router.get('/bookings/waiting', authMiddleware, async (_req: AuthRequest, res: Response) => {
   try {
     const found = await query(
       `SELECT cb.courier, COUNT(DISTINCT cb.pick_list_id)::int AS n
          FROM collection_bookings cb JOIN pick_lists pl ON pl.id = cb.pick_list_id
-        WHERE cb.courier IN ('APC', 'DX') AND cb.status <> 'cancelled' AND COALESCE(cb.direction, 'outbound') <> 'return'
+        WHERE cb.courier IN ('APC', 'DX', 'PROOVIA') AND cb.status <> 'cancelled' AND COALESCE(cb.direction, 'outbound') <> 'return'
           AND pl.status NOT IN ('DISPATCHED', 'CANCELLED') AND NOT COALESCE(pl.is_archived, false)
         GROUP BY cb.courier`,
     );
     const count = (courier: string) => Number((found.rows as { courier: string; n: number }[]).find((row) => row.courier === courier)?.n || 0);
-    return res.json({ apc: count('APC'), dx: count('DX') });
+    return res.json({ apc: count('APC'), dx: count('DX'), proovia: count('PROOVIA') });
   } catch (error) {
     console.error('Counting courier bookings failed', error instanceof Error ? error.message : 'query failed');
     return res.status(500).json({ error: 'Could not count the bookings' });

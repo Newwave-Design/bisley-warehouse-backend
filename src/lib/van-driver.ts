@@ -71,7 +71,7 @@ export function runPage(route: RouteView | null, message = ''): string {
   return page(`<h1>${escape(route.name)}</h1>
 <p>Collection ${escape(longDay(route.date) || 'date not set')}<br>Delivery ${escape(route.deliveryDate ? longDay(route.deliveryDate) : 'date not set')}</p>
 ${message ? `<p class="note">${escape(message)}</p>` : ''}
-<p class="small">${live ? (left ? `${left} of ${route.stops.length} drops still to make. The customer is emailed as you mark each one.` : 'Every drop is marked. Thank you.') : 'The buttons to mark each drop appear once the warehouse has marked this run as collected.'}</p>
+<p class="small">${live ? (left ? `${left} of ${route.stops.length} drops still to make.` : 'Every drop is marked. Thank you.') : 'Not collected yet.'}</p>
 ${route.stops.map((stop, index) => dropCard(stop, index, live)).join('')}`);
 }
 
