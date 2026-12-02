@@ -188,9 +188,15 @@ router.get('/pick', authMiddleware, async (_req: AuthRequest, res: Response) => 
   try {
     const booked = await loadConsignments({ view: 'queued' });
     const onBooking = new Set(booked.map((group) => group.pickListId));
+    const vans = await vanCollections();
+    const onVan = new Map(vans.map((stop) => [stop.pickListId, stop]));
+    // A confirmed order stays in its run, so the run is seen whole.
     const orders = [
-      ...booked.map((group) => ({ pickListId: group.pickListId, date: group.collectionDate || '', run: '', drop: 0 })),
-      ...(await vanCollections()).filter((stop) => !onBooking.has(stop.pickListId)).map(({ pickListId, date, run, drop }) => ({ pickListId, date, run, drop })),
+      ...booked.map((group) => {
+        const stop = onVan.get(group.pickListId);
+        return { pickListId: group.pickListId, date: stop?.date || group.collectionDate || '', run: stop?.run || '', drop: stop?.drop || 0, confirmed: true };
+      }),
+      ...vans.filter((stop) => !onBooking.has(stop.pickListId)).map(({ pickListId, date, run, drop }) => ({ pickListId, date, run, drop, confirmed: false })),
     ];
     return res.json({ orders });
   } catch (error) {
@@ -203,7 +209,14 @@ router.get('/queue', authMiddleware, async (req: AuthRequest, res: Response) => 
   try {
     const sent = req.query.view === 'sent';
     const consignments = await loadConsignments({ view: sent ? 'sent' : 'queued' });
-    if (!sent) consignments.push(...await loadVanConsignments(new Set(consignments.map((group) => group.pickListId))));
+    if (!sent) {
+      const onVan = new Map((await vanCollections()).map((stop) => [stop.pickListId, stop]));
+      for (const group of consignments) {
+        const stop = onVan.get(group.pickListId);
+        if (stop) group.van = { routeId: stop.routeId, run: stop.run, drop: stop.drop };
+      }
+      consignments.push(...await loadVanConsignments(new Set(consignments.map((group) => group.pickListId))));
+    }
     return res.json({ consignments });
   } catch (error) {
     return fail(res, 'load the MP queue', error);
@@ -314,6 +327,8 @@ router.post('/mark-collected', authMiddleware, async (req: AuthRequest, res: Res
       [pickListIds],
     );
     if (unpicked.rows[0]) return res.status(409).json({ error: `${unpicked.rows[0].pick_list_number} has not been picked, or is cancelled` });
+    const vans = new Set((await vanCollections()).map((stop) => stop.pickListId));
+    if (pickListIds.some((id) => vans.has(id))) return res.status(409).json({ error: 'An order is on a van route. Mark the van as left on Van routes instead.' });
     const updated = await query(
       `UPDATE collection_bookings SET sent_at = NOW(), collection_date = $2, updated_at = NOW()
         WHERE pick_list_id = ANY($1::uuid[]) AND ${LIVE} AND sent_at IS NULL RETURNING pick_list_id`,

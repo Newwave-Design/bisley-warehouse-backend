@@ -318,7 +318,7 @@ async function dropsForOrders(pickListIds: string[]): Promise<Map<string, Drop &
             COALESCE(pl.room_of_choice, false) AS room_of_choice, COALESCE(pl.white_glove, false) AS white_glove, pl.planned_at,
             to_char(CASE WHEN COALESCE(pl.van_delivery_set, false) THEN pl.van_prior_delivery_on ELSE pl.named_delivery_on END, 'YYYY-MM-DD') AS customer_named,
             COALESCE((SELECT cb.courier FROM collection_bookings cb
-              WHERE cb.pick_list_id = pl.id AND cb.status <> 'cancelled' AND COALESCE(cb.direction, 'outbound') <> 'return' LIMIT 1),
+              WHERE cb.pick_list_id = pl.id AND cb.status <> 'cancelled' AND COALESCE(cb.direction, 'outbound') <> 'return' AND cb.courier <> 'MP' LIMIT 1),
               (SELECT CASE cc.courier WHEN 'PROOVIA' THEN 'Proovia' ELSE 'MP Services' END FROM custom_collections cc
               WHERE cc.pick_list_id = pl.id AND cc.status <> 'cancelled' LIMIT 1)) AS booked_with
        FROM pick_lists pl WHERE pl.id = ANY($1::uuid[])`,
@@ -776,6 +776,14 @@ export async function syncOrders(): Promise<void> {
         SET named_delivery_on = pl.van_prior_delivery_on, van_prior_delivery_on = NULL, van_delivery_set = false, ships_unpackaged = false, updated_at = NOW()
       WHERE pl.van_delivery_set AND NOT EXISTS (SELECT 1 FROM van_route_stops s WHERE s.pick_list_id = pl.id)
       RETURNING pl.id`,
+  );
+  // An order confirmed for MP follows its run when the run moves day or the order moves van.
+  await query(
+    `UPDATE collection_bookings cb SET collection_date = to_char(r.route_date, 'YYYY-MM-DD'), updated_at = NOW()
+       FROM van_route_stops s JOIN van_routes r ON r.id = s.route_id
+      WHERE s.pick_list_id = cb.pick_list_id AND r.status NOT IN ('OUT', 'DONE')
+        AND cb.courier = 'MP' AND cb.status <> 'cancelled' AND cb.sent_at IS NULL
+        AND cb.collection_date IS DISTINCT FROM to_char(r.route_date, 'YYYY-MM-DD')`,
   );
   // Boxes held for an order that no longer needs one go to the next order, and the other way round.
   if (on.rows.length || off.rows.length) void computeBoxHolds().catch((error) => console.warn('Box holds not recomputed after a van change:', error?.message || error));
@@ -1618,6 +1626,12 @@ export async function departRoute(id: string, input: { force?: boolean }, actor:
   const done = await query(`UPDATE van_routes SET status = 'OUT', departed_at = NOW(), updated_at = NOW() WHERE id = $1 AND status IN ('PLANNED', 'LOCKED') RETURNING id`, [id]);
   if (!done.rows.length) throw new VanRouteError(409, `${route.name} has already left.`);
   const shipped = open.map((stop) => stop.pickListId!);
+  // Orders confirmed for MP have now gone, so they leave the MP queue.
+  await query(
+    `UPDATE collection_bookings SET sent_at = NOW(), updated_at = NOW()
+      WHERE pick_list_id = ANY($1::uuid[]) AND courier = 'MP' AND status <> 'cancelled' AND sent_at IS NULL`,
+    [shipped],
+  );
   await recordPickListEvents({ ids: shipped, actor, action: 'status', summary: `Shipped on our van: ${route.name}, ${longDate(route.date)}`, status: 'DISPATCHED' });
   for (const pickListId of shipped) {
     await fulfillPickListInMedusa(pickListId).catch((error) => console.warn('Fulfilling the van order failed', error instanceof Error ? error.message : 'failed'));

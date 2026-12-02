@@ -820,13 +820,17 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
   const askedCourier = text(req.body?.courier).trim().toUpperCase();
   let courier: 'APC' | 'DX' | 'RM' | 'SGK' | 'PROOVIA' | 'MP' = askedCourier === 'DX' ? 'DX' : askedCourier === 'RM' ? 'RM' : askedCourier === 'SGK' ? 'SGK' : askedCourier === 'PROOVIA' ? 'PROOVIA' : askedCourier === 'MP' ? 'MP' : 'APC';
   if (returning && /^[0-9a-f-]{36}$/i.test(pickListId)) courier = await deliveredCourier(pickListId);
-  if (!returning && courier !== 'SGK' && /^[0-9a-f-]{36}$/i.test(pickListId) && (await isWhiteGlove(pickListId))) {
+  if (!returning && courier !== 'SGK' && courier !== 'MP' && /^[0-9a-f-]{36}$/i.test(pickListId) && (await isWhiteGlove(pickListId))) {
     return res.status(409).json({ error: WHITE_GLOVE_MESSAGE });
   }
-  // An order planned onto one of our own vans is not also sent with a carrier.
+  // An order planned onto one of our own vans is not also sent with a carrier. Booking it with MP confirms it on that run.
+  let vanDay = '';
   if (!returning && /^[0-9a-f-]{36}$/i.test(pickListId)) {
     const van = (await ordersOnVans([pickListId]).catch(() => ({} as Record<string, { name: string; date: string }>)))[pickListId];
-    if (van) return res.status(409).json({ error: `This order is on our own van (${van.name}, ${van.date}). Take it off the van in Van routes before booking a carrier.` });
+    if (van && courier === 'MP' && van.status !== 'OUT' && van.status !== 'DONE') vanDay = van.date;
+    else if (van) return res.status(409).json({ error: `This order is on our own van (${van.name}, ${van.date}). Take it off the van in Van routes before booking a carrier.` });
+    // White glove goes with SGK, unless it is planned on our own van.
+    if (courier === 'MP' && !vanDay && (await isWhiteGlove(pickListId))) return res.status(409).json({ error: WHITE_GLOVE_MESSAGE });
   }
   if (process.env.WAREHOUSE_ENV === 'staging' && courier !== 'DX') {
     return res.status(409).json({ error: 'Staging can book DX on the UAT service only.' });
@@ -969,7 +973,9 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
       // Nothing is sent from here. The order joins the SGK or MP queue and ships when it is marked sent or collected.
       if (courier === 'MP') {
         try {
-          deliveryDay = manualDates(req.body?.collectionDate, req.body?.deliveryDate).delivery;
+          // On a van, the run's day is the collection day.
+          deliveryDay = manualDates(vanDay || req.body?.collectionDate, req.body?.deliveryDate).delivery || vanDay;
+          if (vanDay) collectionDate = vanDay;
         } catch (error) {
           return res.status(400).json({ error: error instanceof Error ? error.message : 'Check the dates' });
         }
