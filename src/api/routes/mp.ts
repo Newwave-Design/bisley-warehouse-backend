@@ -32,6 +32,7 @@ type MpConsignment = {
   phone: string;
   notes: string;
   collectionDate: string | null;
+  deliveryDate: string | null;
   queuedAt: string | null;
   sentAt: string | null;
   bookingIds: string[];
@@ -51,7 +52,7 @@ async function loadConsignments(filter: { view?: string; pickListIds?: string[] 
     where.push(`cb.pick_list_id = ANY($${params.length}::uuid[])`);
   }
   const found = await query(
-    `SELECT cb.id, cb.pick_list_id, cb.apc_order_number AS batch, cb.pieces, cb.driver_notes, cb.created_at, cb.sent_at, cb.collection_date,
+    `SELECT cb.id, cb.pick_list_id, cb.apc_order_number AS batch, cb.pieces, cb.driver_notes, cb.created_at, cb.sent_at, cb.collection_date, to_char(cb.delivery_date, 'YYYY-MM-DD') AS delivery_date,
             pl.pick_list_number, pl.customer_name, pl.shipping_address
        FROM collection_bookings cb JOIN pick_lists pl ON pl.id = cb.pick_list_id
       WHERE ${where.join(' AND ')}
@@ -77,6 +78,7 @@ async function loadConsignments(filter: { view?: string; pickListIds?: string[] 
         phone: String(address.phone || ''),
         notes: '',
         collectionDate: mpDay(row.collection_date) || null,
+        deliveryDate: row.delivery_date || null,
         queuedAt: row.created_at ? new Date(row.created_at).toISOString() : null,
         sentAt: row.sent_at ? new Date(row.sent_at).toISOString() : null,
         bookingIds: [],
@@ -140,6 +142,7 @@ async function loadVanConsignments(booked: Set<string>): Promise<MpConsignment[]
       phone: String(address.phone || ''),
       notes: '',
       collectionDate: stop.date,
+      deliveryDate: null,
       queuedAt: null,
       sentAt: null,
       bookingIds: [],
@@ -216,7 +219,7 @@ router.get('/count', authMiddleware, async (_req: AuthRequest, res: Response) =>
   }
 });
 
-/** PATCH /api/mp/orders: { pickListIds, collectionDate?, notes? }. Only orders still waiting for MP. */
+/** PATCH /api/mp/orders: { pickListIds, collectionDate?, deliveryDate?, notes? }. Only orders still waiting for MP. */
 router.patch('/orders', authMiddleware, async (req: AuthRequest, res: Response) => {
   const pickListIds = ids(req.body?.pickListIds);
   if (!pickListIds.length) return res.status(400).json({ error: 'Choose at least one order' });
@@ -228,12 +231,31 @@ router.patch('/orders', authMiddleware, async (req: AuthRequest, res: Response) 
     params.push(day);
     sets.push(`collection_date = $${params.length}`);
   }
+  if ('deliveryDate' in (req.body || {})) {
+    const day = mpDay(req.body.deliveryDate);
+    if (day === undefined) return res.status(400).json({ error: 'The delivery day is not a real date' });
+    params.push(day);
+    sets.push(`delivery_date = $${params.length}`);
+  }
   if ('notes' in (req.body || {})) {
     params.push(String(req.body.notes ?? '').replace(/\s+/g, ' ').trim().slice(0, 500) || null);
     sets.push(`driver_notes = $${params.length}`);
   }
   if (!sets.length) return res.status(400).json({ error: 'Nothing to change' });
   try {
+    if ('collectionDate' in req.body || 'deliveryDate' in req.body) {
+      const current = await query(
+        `SELECT collection_date, to_char(delivery_date, 'YYYY-MM-DD') AS delivery_date FROM collection_bookings
+          WHERE pick_list_id = ANY($1::uuid[]) AND ${LIVE} AND sent_at IS NULL`,
+        [pickListIds],
+      );
+      const early = (current.rows as { collection_date: string | null; delivery_date: string | null }[]).some((row) => {
+        const from = mpDay('collectionDate' in req.body ? req.body.collectionDate : row.collection_date);
+        const to = mpDay('deliveryDate' in req.body ? req.body.deliveryDate : row.delivery_date);
+        return Boolean(from && to && to < from);
+      });
+      if (early) return res.status(400).json({ error: 'The delivery date is before the collection date' });
+    }
     const updated = await query(
       `UPDATE collection_bookings SET ${sets.join(', ')}, updated_at = NOW()
         WHERE pick_list_id = ANY($1::uuid[]) AND ${LIVE} AND sent_at IS NULL RETURNING id`,
@@ -252,6 +274,9 @@ router.post('/labels', authMiddleware, async (req: AuthRequest, res: Response) =
   if (!pickListIds.length) return res.status(400).json({ error: 'Choose at least one order' });
   try {
     const found = await loadConsignments({ view: 'all', pickListIds });
+    // Orders on a van route have no booking, and still need their cartons labelled.
+    const vans = await loadVanConsignments(new Set(found.map((group) => group.pickListId)));
+    found.push(...vans.filter((group) => pickListIds.includes(group.pickListId)));
     const jobs = pickListIds.flatMap((id) => found.filter((group) => group.pickListId === id).flatMap(labelsFor));
     return jobs.length ? res.json({ jobs }) : res.status(404).json({ error: 'No MP labels for those orders' });
   } catch (error) {

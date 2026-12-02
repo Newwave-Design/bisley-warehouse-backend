@@ -967,6 +967,13 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
 
     if (courier === 'SGK' || courier === 'MP') {
       // Nothing is sent from here. The order joins the SGK or MP queue and ships when it is marked sent or collected.
+      if (courier === 'MP') {
+        try {
+          deliveryDay = manualDates(req.body?.collectionDate, req.body?.deliveryDate).delivery;
+        } catch (error) {
+          return res.status(400).json({ error: error instanceof Error ? error.message : 'Check the dates' });
+        }
+      }
       waybill = courier === 'MP' ? `MP-${text(list.pick_list_number)}`.slice(0, 30) : sgkOrderNo(text(list.pick_list_number));
       if (!waybill) return res.status(400).json({ error: 'This order has no number SGK can use' });
       orderNumber = randomBatch();
