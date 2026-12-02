@@ -71,6 +71,8 @@ import royalMailRoutes from './api/routes/royal-mail.js';
 import sgkRoutes from './api/routes/sgk.js';
 import vanRoutesRoutes from './api/routes/van-routes.js';
 import { ensureVanRoutes } from './lib/van-routes.js';
+import customCollectionsRoutes from './api/routes/custom-collections.js';
+import { ensureCustomCollections } from './lib/custom-collections.js';
 import shippingOptionsRoutes from './routes/shipping-options.js';
 import { createNotificationOnce } from './lib/notifications.js';
 import { reconcileOrders, syncOpenOrders } from './api/routes/webhooks.js';
@@ -176,6 +178,7 @@ app.use('/api/apc', apcPreviewRoutes);
 app.use('/api/royal-mail', royalMailRoutes);
 app.use('/api/sgk', sgkRoutes);
 app.use('/api/van-routes', vanRoutesRoutes);
+app.use('/api/custom-collections', customCollectionsRoutes);
 app.use('/api', shippingOptionsRoutes);
 
 // 404 handler
@@ -260,6 +263,12 @@ async function start() {
       await ensureVanRoutes();
     } catch (vanError) {
       console.warn('⚠️  Van routes bootstrap warning:', (vanError as Error).message);
+    }
+
+    try {
+      await ensureCustomCollections();
+    } catch (customError) {
+      console.warn('⚠️  Custom collections bootstrap warning:', (customError as Error).message);
     }
 
     try {

@@ -49,7 +49,8 @@ async function dropReplacements(pickListId: string | undefined, waybill: string,
     });
   }
 }
-
+
+import { openCustomCourier } from '../../lib/custom-collections.js';
 const router = express.Router();
 const QUOTE_URL = 'https://apc.hypaship.com/api/3.0/ServiceAvailability.json';
 const ORDER_URL = 'https://apc.hypaship.com/api/3.0/Orders.json';
@@ -860,6 +861,11 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
     // Booking an outbound collection ships the order, so it follows the same payment rule as dispatch.
     if (!returning && !isPaid(list)) {
       return res.status(409).json({ error: 'This order has not been paid yet, so a collection cannot be booked' });
+    }
+
+    if (!returning && /^[0-9a-f-]{36}$/i.test(pickListId)) {
+      const custom = await openCustomCourier(pickListId);
+      if (custom) return res.status(409).json({ error: `This order is booked with ${custom}. Cancel that collection first.` });
     }
 
     const requestedSkus = [...new Set(asList<any>(req.body?.skus).map((sku) => text(sku).trim()).filter(Boolean))];
