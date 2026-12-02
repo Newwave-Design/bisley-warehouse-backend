@@ -135,7 +135,21 @@ While a run is pending its orders keep their own delivery day and show on Pick M
 
 `POST /api/van-routes/:id/request-dates` emails MP (`MP_BOOKING_EMAIL`, default Mpservicesltd2020@gmail.com) the postcodes, pieces and weights with a link to `/schedule/<token>`. It needs a PLANNED run with stops, `RESEND_API_KEY`, `VAN_EMAIL_FROM` (or `RESEND_FROM_CONTACT`) and a web address (`MP_TRACKING_BASE_URL` or the Railway domain). Staging sends only to `VAN_EMAIL_TEST_TO`.
 
-The link needs no sign-in, works once, for 14 days, and only while the run is PLANNED. A newer email replaces it. The dates MP chooses apply straight away and raise a desk notification. Only a hash of the token is stored.
+The link needs no sign-in and works for 14 days while the run is PLANNED, so MP can come back and change the dates. A newer email replaces it. Collection must be a working day from tomorrow on (no weekend or bank holiday); delivery cannot be before collection or on a Sunday. The dates MP chooses apply straight away and raise a desk notification, which says to tell customers again when a told date has moved. Only a hash of the token is stored.
+
+A route reads back with `datesAsked` (`at`, `to`, `answeredAt`, `expired`), `mpLoadChanged` (drops were added or removed since MP was last sent the load) and `runSheetAt`.
+
+## Run sheet and the driver's link
+
+`POST /api/van-routes/:id/run-sheet` emails MP every drop in order: name, address, phone, items, pieces and notes, with the driver's link `/run/<token>`. It needs a collection date and at least one drop. It is also sent when MP chooses dates.
+
+The driver's page needs no sign-in. It lists the drops, and once the run is marked as left it has Delivered, Not delivered (with a reason) and Undo for each. Not delivered raises a desk warning. The link for a run never changes and stops working three days after the run is done.
+
+## What the customer gets
+
+- The tracking page (`/track/<token>`) asks "Will someone be in?" until the day passes or the drop is made. The answer goes on the stop's contact log (method `link`) and raises a desk notification, a warning when the day does not suit. An answer is dropped when the day changes.
+- The driver's name and mobile show on the tracking page on the delivery day only, and not once the drop has an outcome.
+- Emails, each sent once (table `van_customer_updates`): the delivery day changed after they were told; the driver's previous drop is done, on the delivery day; delivered. The last two come from the driver's link only.
 
 ## When the shop is told
 

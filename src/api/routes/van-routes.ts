@@ -12,7 +12,7 @@ import {
 import { alongRoute, emailTrip, orderCards, planTrip, tripCsv } from '../../lib/van-trip.js';
 import { devAuthAllowed } from '../../lib/auth-config.js';
 import { dateEmail, sendDateEmail } from '../../lib/van-mail.js';
-import { sendDateRequest } from '../../lib/van-schedule.js';
+import { sendDateRequest, sendRunSheet } from '../../lib/van-schedule.js';
 import { HEAVY_KG, LUTON } from '../../lib/van-planner.js';
 import { driveProvider } from '../../lib/drive-times.js';
 
@@ -185,7 +185,13 @@ router.post('/', handle(async (req) => {
 
 router.get('/:id', handle(async (req) => ({ route: await loadRoute(req.params.id) })));
 
-/** POST /api/van-routes/:id/request-dates: email MP a link to choose the pickup and delivery dates. */
+/** POST /api/van-routes/:id/run-sheet: email MP every drop in full, with the driver's link for the day. */
+router.post('/:id/run-sheet', handle(async (req) => {
+  const sent = await sendRunSheet(req.params.id, actor(req));
+  return { sent, route: await loadRoute(req.params.id) };
+}));
+
+/** POST /api/van-routes/:id/request-dates: email MP a link to choose the collection and delivery dates. */
 router.post('/:id/request-dates', handle(async (req) => {
   const sent = await sendDateRequest(req.params.id, actor(req));
   return { sent, route: await loadRoute(req.params.id) };

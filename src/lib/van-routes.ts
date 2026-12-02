@@ -5,7 +5,9 @@
  * Every change is recorded with a copy of the routes as they were, so it can be undone.
  * Calls and emails telling the customer the date are kept apart from the plan, so undoing a move never loses them.
  */
+import { createHash } from 'node:crypto';
 import { shareReads, stepTimer } from './share-reads.js';
+import { sendCustomerUpdate } from './van-updates.js';
 import { getPool, query } from '../db/index.js';
 import { ensureDeliveryServiceColumns } from './delivery-services.js';
 import { cleanPostcode, driveFactor, driveMatrix, ensureDriveTimeTables, estimateDrive, geocodePostcodes, roadShape, type DriveMatrix, type DriveSource, type Place } from './drive-times.js';
@@ -117,6 +119,18 @@ export function ensureVanRoutes(): Promise<void> {
       // The day the drops are made, when it is after the day the van's goods are collected.
       await query(`ALTER TABLE van_routes ADD COLUMN IF NOT EXISTS delivery_date DATE`);
       await query(`ALTER TABLE pick_lists ADD COLUMN IF NOT EXISTS shop_shipped_at TIMESTAMP`);
+      // What MP was last sent: the load, when the run sheet went, and the driver's own link.
+      await query(`ALTER TABLE van_routes ADD COLUMN IF NOT EXISTS schedule_load_key TEXT`);
+      await query(`ALTER TABLE van_routes ADD COLUMN IF NOT EXISTS run_sheet_sent_at TIMESTAMPTZ`);
+      await query(`ALTER TABLE van_routes ADD COLUMN IF NOT EXISTS driver_token_hash TEXT`);
+      // One row per email sent to a customer about their delivery, so none is sent twice.
+      await query(`CREATE TABLE IF NOT EXISTS van_customer_updates (
+        pick_list_id UUID NOT NULL,
+        kind VARCHAR(20) NOT NULL,
+        key TEXT NOT NULL,
+        sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (pick_list_id, kind, key)
+      )`);
       // What the van plan has written onto the order, so it can be taken back off. See syncOrders.
       await query(`ALTER TABLE pick_lists ADD COLUMN IF NOT EXISTS ships_unpackaged BOOLEAN NOT NULL DEFAULT false`);
       await query(`ALTER TABLE pick_lists ADD COLUMN IF NOT EXISTS van_delivery_set BOOLEAN NOT NULL DEFAULT false`);
@@ -155,7 +169,8 @@ export interface StopItem {
 
 export interface ContactEntry {
   id: string;
-  method: 'call' | 'email';
+  /** `link` is the customer's own answer on their tracking page. */
+  method: 'call' | 'email' | 'link';
   outcome: 'told' | 'confirmed' | 'no_answer' | 'cannot_do';
   toldDate: string | null;
   note: string;
@@ -222,8 +237,13 @@ export interface RouteView {
   id: string;
   /** The van day: when the goods are collected. Empty while the run is pending. */
   date: string;
-  /** The latest email asking MP for the dates. */
-  datesAsked: { to: string; at: string; answeredAt: string | null } | null;
+  /** The latest email asking MP for the dates. `expired`: not answered and the link has run out. */
+  datesAsked: { to: string; at: string; answeredAt: string | null; expired: boolean } | null;
+  /** When MP was last sent the full run sheet. */
+  runSheetAt: string | null;
+  /** Drops have been added or taken off since MP was last sent the load. */
+  mpLoadChanged: boolean;
+  createdAt: string | null;
   /** When the drops are made, if after the van day. */
   deliveryDate: string | null;
   name: string;
@@ -510,6 +530,14 @@ const MP_DELIVERY = `COALESCE((SELECT to_char(cb.delivery_date, 'YYYY-MM-DD') FR
   WHERE cb.pick_list_id = s.pick_list_id AND cb.courier = 'MP' AND cb.status <> 'cancelled' AND cb.delivery_date IS NOT NULL LIMIT 1),
   to_char(r.delivery_date, 'YYYY-MM-DD')) AS mp_delivery`;
 
+/** How long MP's link to choose dates works. */
+export const MP_LINK_DAYS = 14;
+
+/** Stands for the drops on a run, so a change since MP was told can be seen. */
+export function loadKey(stops: { id: string; pickListId: string | null }[]): string {
+  return createHash('sha1').update(stops.map((stop) => stop.pickListId || stop.id).sort().join(',')).digest('hex').slice(0, 16);
+}
+
 const AWAITING_DELIVERY = `(van_routes.status IN ('OUT', 'DONE') AND van_routes.delivery_date IS NULL AND van_routes.departed_at > NOW() - INTERVAL '60 days'
   AND EXISTS (SELECT 1 FROM van_route_stops s JOIN pick_lists pl ON pl.id = s.pick_list_id
     WHERE s.route_id = van_routes.id AND pl.shop_shipped_at IS NULL AND pl.medusa_order_id LIKE 'order_%' AND s.outcome IS DISTINCT FROM 'delivered'))`;
@@ -644,7 +672,14 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
       date,
       // The agreed delivery date, which can be the van's own day. Null while none has been saved.
       deliveryDate: date && row.delivery_text && row.delivery_text >= date ? (row.delivery_text as string) : null,
-      datesAsked: row.schedule_sent_at ? { to: text(row.schedule_sent_to), at: new Date(row.schedule_sent_at).toISOString(), answeredAt: row.schedule_answered_at ? new Date(row.schedule_answered_at).toISOString() : null } : null,
+      datesAsked: row.schedule_sent_at ? {
+        to: text(row.schedule_sent_to), at: new Date(row.schedule_sent_at).toISOString(),
+        answeredAt: row.schedule_answered_at ? new Date(row.schedule_answered_at).toISOString() : null,
+        expired: !row.schedule_answered_at && Date.now() - new Date(row.schedule_sent_at).getTime() > MP_LINK_DAYS * 864e5,
+      } : null,
+      runSheetAt: row.run_sheet_sent_at ? new Date(row.run_sheet_sent_at).toISOString() : null,
+      mpLoadChanged: Boolean(row.schedule_load_key) && row.schedule_load_key !== loadKey(stopViews),
+      createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
       name: text(row.name),
       driverName: text(row.driver_name),
       driverPhone: text(row.driver_phone),
@@ -999,7 +1034,7 @@ function routeFields(input: RouteInput): Record<string, unknown> {
 
 export async function createRoute(input: RouteInput, actor: string): Promise<ChangeResult & { routeId: string }> {
   const fields = routeFields(input);
-  if (fields.delivery_date && !fields.route_date) throw new VanRouteError(400, 'Give the pickup date as well as the delivery date.');
+  if (fields.delivery_date && !fields.route_date) throw new VanRouteError(400, 'Give the collection date as well as the delivery date.');
   if (fields.delivery_date && String(fields.delivery_date) < String(fields.route_date)) throw new VanRouteError(400, 'The delivery date is before the van date.');
   let routeId = '';
   const result = await change(actor, 'Added a van', [], async (client) => {
@@ -1027,7 +1062,7 @@ export async function updateRoute(id: string, input: RouteInput, actor: string):
     const row = await routeRow(client, id);
     const movesDay = 'route_date' in fields && fields.route_date !== row.date_text;
     const day = String(('route_date' in fields ? fields.route_date : row.date_text) || '');
-    if (fields.delivery_date && !day) throw new VanRouteError(400, 'Give the pickup date as well as the delivery date.');
+    if (fields.delivery_date && !day) throw new VanRouteError(400, 'Give the collection date as well as the delivery date.');
     if (fields.delivery_date && String(fields.delivery_date) < day) throw new VanRouteError(400, 'The delivery date is before the van date.');
     const altersPlan = movesDay || ['start_time', 'shift_minutes', 'break_minutes', 'load_length_mm', 'load_width_mm', 'load_height_mm', 'payload_kg'].some((column) => column in fields);
     if (altersPlan && row.status !== 'PLANNED') throw new VanRouteError(409, row.status === 'LOCKED' ? `${row.name} is locked. Unlock it before changing its day, hours or van size.` : `${row.name} has left the warehouse, so its day, hours and van size cannot be changed.`);
@@ -1657,7 +1692,7 @@ export async function stopWithRoute(stopId: string): Promise<{ stop: StopView; r
 export async function recordContact(stopId: string, input: { method?: unknown; outcome?: unknown; note?: unknown }, actor: string): Promise<StopView> {
   const method = text(input.method).toLowerCase();
   const outcome = text(input.outcome).toLowerCase() || 'told';
-  if (method !== 'call' && method !== 'email') throw new VanRouteError(400, 'method must be call or email.');
+  if (method !== 'call' && method !== 'email' && method !== 'link') throw new VanRouteError(400, 'method must be call or email.');
   if (!['told', 'confirmed', 'no_answer', 'cannot_do'].includes(outcome)) throw new VanRouteError(400, 'outcome must be told, confirmed, no_answer or cannot_do.');
   const { stop, route } = await stopWithRoute(stopId);
   if (!route.date) throw new VanRouteError(409, 'This run has no date to tell the customer yet.');
@@ -1751,30 +1786,34 @@ export async function recordOutcome(stopId: string, input: { outcome?: unknown; 
 }
 
 /**
- * Sends the tracking link and the shipped update for orders that have gone but were waiting for a delivery date.
- * Orders still waiting, not yet gone, or already on the shop are left alone.
+ * A delivery date has been saved, or a drop made. Orders that have gone and were waiting for a date get their tracking
+ * link and shipped update sent to the shop. Orders the shop already knows about get an email when the day has changed.
+ * Orders not yet gone, or still without a date, are left alone.
  */
 export async function releaseDatedDeliveries(pickListIds: string[]): Promise<void> {
   if (!pickListIds.length) return;
   try {
     const found = await query(
-      `SELECT pl.id, s.route_id,
+      `SELECT pl.id, pl.shop_shipped_at IS NOT NULL AS told, s.route_id, s.outcome, to_char(t.delivery_date, 'YYYY-MM-DD') AS told_day,
               COALESCE((SELECT to_char(cb.delivery_date, 'YYYY-MM-DD') FROM collection_bookings cb
                  WHERE cb.pick_list_id = pl.id AND cb.courier = 'MP' AND cb.status <> 'cancelled' AND cb.delivery_date IS NOT NULL LIMIT 1),
                to_char(r.delivery_date, 'YYYY-MM-DD'), CASE WHEN s.outcome = 'delivered' THEN to_char(r.route_date, 'YYYY-MM-DD') END) AS day
          FROM pick_lists pl
          LEFT JOIN van_route_stops s ON s.pick_list_id = pl.id
          LEFT JOIN van_routes r ON r.id = s.route_id
-        WHERE pl.id = ANY($1::uuid[]) AND pl.shop_shipped_at IS NULL
+         LEFT JOIN mp_tracking t ON t.pick_list_id = pl.id
+        WHERE pl.id = ANY($1::uuid[])
           AND (r.status IN ('OUT', 'DONE') OR EXISTS (SELECT 1 FROM collection_bookings cb
                  WHERE cb.pick_list_id = pl.id AND cb.courier = 'MP' AND cb.status <> 'cancelled' AND cb.sent_at IS NOT NULL))`,
       [pickListIds],
     );
-    for (const row of found.rows as { id: string; route_id: string | null; day: string | null }[]) {
-      if (!row.day) continue;
+    for (const row of found.rows as { id: string; told: boolean; route_id: string | null; outcome: string | null; told_day: string | null; day: string | null }[]) {
+      if (!row.day || (row.told && (row.told_day === row.day || row.outcome))) continue;
       const arrive = row.route_id ? (await loadRoute(row.route_id)).stops.find((entry) => entry.pickListId === row.id)?.timing?.arrive : undefined;
-      await prepareMpTracking([row.id], new Map([[row.id, deliverySlot(row.day, arrive)]]));
-      await fulfillPickListInMedusa(row.id);
+      const slot = deliverySlot(row.day, arrive);
+      await prepareMpTracking([row.id], new Map([[row.id, slot]]));
+      if (row.told) await sendCustomerUpdate(row.id, 'date', row.day, { day: row.day, from: slot.from, to: slot.to });
+      else await fulfillPickListInMedusa(row.id);
     }
   } catch (error) {
     console.warn('Sending the delivery date to the shop failed', error instanceof Error ? error.message : 'failed');

@@ -265,6 +265,10 @@ export async function ensurePackagingSchema() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )`,
+    // The customer's own answer on that page, and the day it was about.
+    `ALTER TABLE mp_tracking ADD COLUMN IF NOT EXISTS customer_reply VARCHAR(12)`,
+    `ALTER TABLE mp_tracking ADD COLUMN IF NOT EXISTS customer_reply_date DATE`,
+    `ALTER TABLE mp_tracking ADD COLUMN IF NOT EXISTS customer_reply_at TIMESTAMPTZ`,
 
     // The label for a Proovia collection booked by hand, uploaded on the desk.
     `CREATE TABLE IF NOT EXISTS proovia_labels (

@@ -6,6 +6,7 @@ const view: TrackingView = {
   orderNumber: '161', items: [{ title: '<Cabinet>', qty: 2, sku: 'CAB' }], address: ['Sam Test', '1 High Street', 'Cardiff', 'CF10 1EP'],
   driver: { name: 'Mike', phone: '07872319767' }, today: '2026-12-04',
   stop: { outcome: null, left: true, date: '2026-12-04' }, date: '2026-12-04', from: '09:40', to: '11:40',
+  reply: null, pickListId: 'p', stopId: 's',
 };
 
 test('the window is an hour and a half either side of the planned arrival', () => {
@@ -34,4 +35,16 @@ test('the page escapes order text and copes with a bad link', () => {
   assert.ok(html.includes('Your driver is Mike - <a href="tel:07872319767">07872319767</a>'));
   assert.ok(html.includes('1 High Street<br>Cardiff<br>CF10 1EP'));
   assert.ok(trackingPage(null).includes('Link not found'));
+});
+
+test('the driver number shows on the delivery day only', () => {
+  assert.ok(!trackingPage({ ...view, date: '2026-12-08' }).includes('07872319767'));
+  assert.ok(!trackingPage({ ...view, stop: { outcome: 'delivered', left: true, date: '2026-12-04' } }).includes('07872319767'));
+});
+
+test('the customer can answer about the day until it is done', () => {
+  assert.ok(trackingPage({ ...view, date: '2026-12-08' }).includes('Will someone be in on Tuesday 8 December?'));
+  assert.ok(trackingPage({ ...view, reply: 'confirmed' }).includes('You have confirmed'));
+  assert.ok(trackingPage({ ...view, reply: 'change' }).includes('does not suit'));
+  assert.ok(!trackingPage({ ...view, stop: { outcome: 'delivered', left: true, date: '2026-12-04' } }).includes('name="reply"'));
 });

@@ -5,13 +5,13 @@
 import { VanRouteError, deliveryDay, longDate, type RouteView, type StopView } from './van-routes.js';
 import { clockTime, parseClock } from './van-planner.js';
 
-/** A two hour window around the planned arrival, on the half hour: 10:40 is "between 09:30 and 11:30". */
+/** An hour and a half either side of the planned arrival, as on the tracking page: 10:40 is "between 09:10 and 12:10". */
 export function arrivalWindow(arrive: string | null | undefined, leaves?: string | null): string {
   const minutes = parseClock(arrive);
   if (minutes == null) return '';
   // Never earlier than the van leaves the warehouse.
-  const from = Math.max(parseClock(leaves) ?? 0, Math.floor((minutes - 45) / 30) * 30);
-  return `between ${clockTime(from)} and ${clockTime(from + 120)}`;
+  const from = Math.max(parseClock(leaves) ?? 0, minutes - 90);
+  return `between ${clockTime(from)} and ${clockTime(Math.min(23 * 60 + 59, minutes + 90))}`;
 }
 
 export function dateEmail(stop: StopView, route: RouteView): { subject: string; text: string } {

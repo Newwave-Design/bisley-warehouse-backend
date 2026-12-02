@@ -1,0 +1,107 @@
+/**
+ * The driver's page for a run: every drop in order, with a button to mark it delivered or not delivered once the
+ * warehouse has marked the run as collected. Public: the long link, sent to MP with the run sheet, is the key. The link
+ * for a run never changes, and stops working three days after the run is finished.
+ */
+import { createHash, createHmac } from 'node:crypto';
+import { query } from '../db/index.js';
+import { jwtSecret } from './auth-config.js';
+import { baseUrl } from './mp-tracking.js';
+import { createNotification } from './notifications.js';
+import { ukToday } from './van-departure.js';
+import { escapeHtml as escape, longDay } from './van-post.js';
+import { ensureVanRoutes, loadRoute, recordOutcome, type RouteView, type StopView } from './van-routes.js';
+import { sendCustomerUpdate } from './van-updates.js';
+
+const hashOf = (token: string) => createHash('sha256').update(token).digest('hex');
+const driverToken = (routeId: string) => createHmac('sha256', jwtSecret()).update(`van-run:${routeId}`).digest('base64url').slice(0, 32);
+
+/** The driver's link for this run, or empty when the service has no web address. */
+export async function driverLink(routeId: string): Promise<string> {
+  const base = baseUrl();
+  if (!base) return '';
+  const token = driverToken(routeId);
+  await query(`UPDATE van_routes SET driver_token_hash = $2 WHERE id = $1 AND driver_token_hash IS DISTINCT FROM $2`, [routeId, hashOf(token)]);
+  return `${base}/run/${token}`;
+}
+
+async function routeFor(token: string): Promise<RouteView | null> {
+  if (!/^[A-Za-z0-9_-]{32}$/.test(token)) return null;
+  await ensureVanRoutes();
+  const found = await query(
+    `SELECT id FROM van_routes WHERE driver_token_hash = $1 AND (status <> 'DONE' OR updated_at > NOW() - INTERVAL '3 days')`,
+    [hashOf(token)],
+  );
+  return found.rows[0] ? loadRoute(found.rows[0].id) : null;
+}
+
+function page(body: string): string {
+  return `<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow"><title>Bisley run</title>
+<style>body{margin:0;background:#f1f2f4;color:#111;font:16px/1.45 Arial,sans-serif}main{max-width:520px;margin:0 auto;padding:16px}
+h1{font-size:22px;margin:4px 0}.brand{font-weight:700;letter-spacing:2px}.drop{background:#fff;border-radius:12px;padding:14px;margin:12px 0}.drop h2{font-size:17px;margin:0 0 4px}
+p{margin:4px 0}.small{color:#555;font-size:14px}.done{color:#047857;font-weight:700}.failed{color:#b91c1c;font-weight:700}.note{background:#fef3c7;border-radius:8px;padding:10px;font-weight:700}
+input{font-size:16px;padding:10px;width:100%;box-sizing:border-box;margin:8px 0;border:1px solid #bbb;border-radius:8px}.row{display:flex;gap:8px}
+button{flex:1;font-size:16px;font-weight:700;border:0;border-radius:8px;padding:14px;color:#fff;background:#047857}button.no{background:#b91c1c}button.undo{background:#fff;color:#111;border:1px solid #999;padding:8px}a{color:#1d4ed8}</style>
+</head><body><main><p class="brand">BISLEY</p>${body}</main></body></html>`;
+}
+
+function dropCard(stop: StopView, index: number, live: boolean): string {
+  const phone = stop.phone.replace(/[^0-9+]/g, '');
+  const address = [...stop.addressLines, stop.postcode].filter(Boolean).join(', ');
+  const state = stop.outcome === 'delivered' ? '<p class="done">Delivered</p>'
+    : stop.outcome === 'failed' ? `<p class="failed">Not delivered${stop.outcomeNote ? `: ${escape(stop.outcomeNote)}` : ''}</p>` : '';
+  const buttons = !live ? '' : stop.outcome
+    ? `<form method="post"><input type="hidden" name="stop" value="${stop.id}"><div class="row"><button class="undo" name="outcome" value="clear">Undo</button></div></form>`
+    : `<form method="post"><input type="hidden" name="stop" value="${stop.id}">
+<input name="note" maxlength="300" placeholder="Reason, if not delivered" aria-label="Reason, if not delivered">
+<div class="row"><button name="outcome" value="delivered">Delivered</button><button class="no" name="outcome" value="failed">Not delivered</button></div></form>`;
+  return `<section class="drop"><h2>${index + 1}. ${escape(stop.customerName)}</h2>
+<p><a href="https://maps.google.com/?q=${encodeURIComponent(address)}">${escape(address)}</a></p>
+${phone ? `<p><a href="tel:${phone}">${escape(stop.phone)}</a></p>` : ''}
+<p class="small">${stop.pickListNumber ? `${escape(stop.pickListNumber)}: ` : ''}${escape(stop.items.map((item) => `${item.qty} x ${item.title}`).join(', '))}</p>
+<p class="small">${stop.load.pieces} ${stop.load.pieces === 1 ? 'piece' : 'pieces'}${stop.timing?.arrive ? `, planned for about ${stop.timing.arrive}` : ''}${stop.roomOfChoice ? '. Room of choice' : ''}</p>
+${stop.notes ? `<p class="small">${escape(stop.notes)}</p>` : ''}${state}${buttons}</section>`;
+}
+
+export function runPage(route: RouteView | null, message = ''): string {
+  if (!route) return page('<h1>This link is no longer open</h1><p>The run is finished, or the link is not right. Please contact Bisley.</p>');
+  const live = route.status === 'OUT' || route.status === 'DONE';
+  const left = route.stops.filter((stop) => !stop.outcome).length;
+  return page(`<h1>${escape(route.name)}</h1>
+<p>Collection ${escape(longDay(route.date) || 'date not set')}<br>Delivery ${escape(route.deliveryDate ? longDay(route.deliveryDate) : 'date not set')}</p>
+${message ? `<p class="note">${escape(message)}</p>` : ''}
+<p class="small">${live ? (left ? `${left} of ${route.stops.length} drops still to make. The customer is emailed as you mark each one.` : 'Every drop is marked. Thank you.') : 'The buttons to mark each drop appear once the warehouse has marked this run as collected.'}</p>
+${route.stops.map((stop, index) => dropCard(stop, index, live)).join('')}`);
+}
+
+export async function showRun(token: string): Promise<{ status: number; html: string }> {
+  const route = await routeFor(token);
+  return { status: route ? 200 : 404, html: runPage(route) };
+}
+
+export async function answerRun(token: string, input: { stop?: unknown; outcome?: unknown; note?: unknown }): Promise<{ status: number; html: string }> {
+  const route = await routeFor(token);
+  if (!route) return { status: 404, html: runPage(null) };
+  const stop = route.stops.find((entry) => entry.id === String(input.stop || ''));
+  const outcome = String(input.outcome || '');
+  if (!stop || !['delivered', 'failed', 'clear'].includes(outcome)) return { status: 400, html: runPage(route, 'That did not work. Try the button again.') };
+  if (route.status !== 'OUT' && route.status !== 'DONE') return { status: 409, html: runPage(route, 'The warehouse has not marked this run as collected yet.') };
+  const note = String(input.note || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  await recordOutcome(stop.id, { outcome, note }, 'MP driver (link)');
+  const now = await loadRoute(route.id);
+  if (outcome === 'failed') {
+    await createNotification('van_delivery', `Not delivered: ${stop.customerName} (${route.name})`, note || 'The driver gave no reason.', { link: '/van-routes', severity: 'warning' });
+  }
+  if (outcome !== 'clear') {
+    if (outcome === 'delivered' && stop.pickListId) await sendCustomerUpdate(stop.pickListId, 'delivered', route.id);
+    // The next customer hears the driver is coming, on the delivery day itself.
+    const next = now.stops.find((entry) => !entry.outcome);
+    if (next?.pickListId && (now.deliveryDate || now.date) === ukToday()) {
+      const driver = now.driverName && now.driverPhone ? { name: now.driverName, phone: now.driverPhone } : undefined;
+      await sendCustomerUpdate(next.pickListId, 'next', route.id, { driver });
+    }
+  }
+  const words = outcome === 'delivered' ? `${stop.customerName}: marked delivered.` : outcome === 'failed' ? `${stop.customerName}: marked not delivered. The warehouse has been told.` : `${stop.customerName}: put back to not yet done.`;
+  return { status: 200, html: runPage(now, words) };
+}

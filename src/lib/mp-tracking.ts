@@ -6,6 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import { query } from '../db/index.js';
 import { clockTime, parseClock } from './van-planner.js';
+import { createNotification } from './notifications.js';
 
 const KEPT_DAYS = 42;
 const SLOT_MINUTES = 90;
@@ -90,6 +91,10 @@ export interface TrackingView {
   date: string;
   from: string;
   to: string;
+  /** What the customer has said about this day on the page. Null when nothing, or when the day has changed since. */
+  reply: 'confirmed' | 'change' | null;
+  pickListId: string;
+  stopId: string | null;
 }
 
 export function trackingStatus(view: TrackingView): { heading: string; detail: string; date: string; slot: string } {
@@ -116,7 +121,17 @@ function page(body: string): string {
 <meta name="robots" content="noindex, nofollow"><title>Your Bisley delivery</title>
 <style>body{margin:0;background:#f1f2f4;color:#111;font:16px/1.5 Arial,sans-serif}main{max-width:480px;margin:24px auto;background:#fff;border-radius:12px;padding:24px}
 h1{font-size:22px;margin:4px 0 8px}h2{font-size:15px;margin:18px 0 4px}.driver{font-weight:700}p{margin:6px 0}.brand{font-weight:700;letter-spacing:2px}.slot{background:#f1f2f4;border-radius:8px;padding:12px;margin:14px 0;font-weight:700}
-ul{padding-left:18px}.small{color:#666;font-size:14px}</style></head><body><main><p class="brand">BISLEY</p>${body}</main></body></html>`;
+ul{padding-left:18px}.small{color:#666;font-size:14px}.reply{margin:16px 0}.reply.ok{color:#047857;font-weight:700}.reply.no{color:#92400e;font-weight:700}
+.reply button{display:block;width:100%;font-size:16px;font-weight:700;border:0;border-radius:8px;padding:12px;margin:8px 0;color:#fff;background:#111}.reply button.alt{background:#fff;color:#111;border:1px solid #999}</style></head><body><main><p class="brand">BISLEY</p>${body}</main></body></html>`;
+}
+
+/** Buttons for the customer to say the day is fine or not, until the day has passed or the drop is made. */
+function replyBlock(view: TrackingView, day: string): string {
+  if (!day || day < view.today || view.stop?.outcome) return '';
+  if (view.reply === 'confirmed') return '<p class="reply ok">Thank you. You have confirmed someone will be in on this day.</p>';
+  if (view.reply === 'change') return '<p class="reply no">You have told us this day does not suit. We will be in touch to arrange another.</p>';
+  return `<form method="post" class="reply"><p><b>Will someone be in on ${escape(longDay(day))}?</b></p>
+<button name="reply" value="confirmed">Yes, that day is fine</button><button class="alt" name="reply" value="change">That day does not suit me</button></form>`;
 }
 
 export function trackingPage(view: TrackingView | null, contact = ''): string {
@@ -124,7 +139,8 @@ export function trackingPage(view: TrackingView | null, contact = ''): string {
   const status = trackingStatus(view);
   const when = [longDay(status.date), status.slot].filter(Boolean).join(', ');
   const phone = view.driver.phone.replace(/[^0-9+]/g, '');
-  const driver = view.driver.name && phone && view.stop?.outcome !== 'delivered'
+  // The driver's number shows on the delivery day only.
+  const driver = view.driver.name && phone && view.date === view.today && !view.stop?.outcome
     ? `<p class="driver">Your driver is ${escape(view.driver.name)} - <a href="tel:${phone}">${escape(view.driver.phone)}</a></p>` : '';
   return page(`<p class="small">Order ${escape(view.orderNumber)}</p><h1>${escape(status.heading)}</h1><p>${escape(status.detail)}</p>
 ${when ? `<p class="slot">${escape(when)}</p>` : ''}
@@ -132,14 +148,16 @@ ${driver}
 <h2>Your order</h2>
 <ul>${view.items.map((item) => `<li>${item.qty} × ${escape(item.title)}${item.sku ? ` <span class="small">${escape(item.sku)}</span>` : ''}</li>`).join('')}</ul>
 ${view.address.length ? `<h2>Delivery address</h2><p>${view.address.map(escape).join('<br>')}</p>` : ''}
-<p class="small">If the day does not suit you, ${contact ? `email ${escape(contact)}` : 'reply to your order email'}.</p>`);
+${replyBlock(view, status.date)}
+<p class="small">${contact ? `Questions? Email ${escape(contact)}.` : 'Questions? Reply to your order email.'}</p>`);
 }
 
 export async function loadTracking(token: string): Promise<TrackingView | null> {
   if (!/^[A-Za-z0-9_-]{24}$/.test(token)) return null;
   const found = await query(
     `SELECT t.pick_list_id, to_char(t.delivery_date, 'YYYY-MM-DD') AS slot_date, to_char(b.delivery_date, 'YYYY-MM-DD') AS booked_date,
-            t.slot_from, t.slot_to, pl.pick_list_number, pl.customer_name, pl.shipping_address
+            t.slot_from, t.slot_to, t.customer_reply, to_char(t.customer_reply_date, 'YYYY-MM-DD') AS reply_date,
+            pl.pick_list_number, pl.customer_name, pl.shipping_address
        FROM mp_tracking t JOIN pick_lists pl ON pl.id = t.pick_list_id
        LEFT JOIN LATERAL (SELECT cb.delivery_date FROM collection_bookings cb
          WHERE cb.pick_list_id = t.pick_list_id AND cb.courier = 'MP' AND cb.status <> 'cancelled' AND cb.delivery_date IS NOT NULL LIMIT 1) b ON true
@@ -150,7 +168,7 @@ export async function loadTracking(token: string): Promise<TrackingView | null> 
   if (!row) return null;
   const [stops, lines] = await Promise.all([
     query(
-      `SELECT s.outcome, r.status, to_char(r.route_date, 'YYYY-MM-DD') AS date, to_char(r.delivery_date, 'YYYY-MM-DD') AS run_delivery,
+      `SELECT s.id, s.outcome, r.status, to_char(r.route_date, 'YYYY-MM-DD') AS date, to_char(r.delivery_date, 'YYYY-MM-DD') AS run_delivery,
               r.driver_name, r.driver_phone
          FROM van_route_stops s JOIN van_routes r ON r.id = s.route_id WHERE s.pick_list_id = $1 LIMIT 1`,
       [row.pick_list_id],
@@ -161,7 +179,7 @@ export async function loadTracking(token: string): Promise<TrackingView | null> 
       [row.pick_list_id],
     ),
   ]);
-  const stop = stops.rows[0] as { outcome: string | null; status: string; date: string; run_delivery: string | null; driver_name: string | null; driver_phone: string | null } | undefined;
+  const stop = stops.rows[0] as { id: string; outcome: string | null; status: string; date: string; run_delivery: string | null; driver_name: string | null; driver_phone: string | null } | undefined;
   const address = (row.shipping_address && typeof row.shipping_address === 'object' ? row.shipping_address : {}) as Record<string, string>;
   const number = String(row.pick_list_number || '');
   // The day as it stands now: the order's own date, else the run's. The window holds only for the run's delivery day.
@@ -182,5 +200,32 @@ export async function loadTracking(token: string): Promise<TrackingView | null> 
     date,
     from: (timed && row.slot_from) || '',
     to: (timed && row.slot_to) || '',
+    reply: row.reply_date === date && (row.customer_reply === 'confirmed' || row.customer_reply === 'change') ? row.customer_reply : null,
+    pickListId: row.pick_list_id,
+    stopId: stop?.id || null,
   };
+}
+
+/** The customer pressed a button on their page. Kept against the day it was about, put on the van's contact log, and the desk is told. */
+export async function replyToTracking(token: string, reply: string): Promise<TrackingView | null> {
+  const view = await loadTracking(token);
+  if (!view || (reply !== 'confirmed' && reply !== 'change')) return view;
+  if (!view.date || view.date < view.today || view.stop?.outcome || view.reply === reply) return view;
+  await query(
+    `UPDATE mp_tracking SET customer_reply = $2, customer_reply_date = $3::date, customer_reply_at = NOW() WHERE token = $1`,
+    [token, reply, view.date],
+  );
+  if (view.stopId) {
+    await query(
+      `INSERT INTO van_stop_contacts (stop_id, pick_list_id, method, outcome, told_date, note, by_name) VALUES ($1, $2, 'link', $3, $4::date, $5, 'Customer')`,
+      [view.stopId, view.pickListId, reply === 'confirmed' ? 'confirmed' : 'cannot_do', reply === 'confirmed' ? view.date : null, 'On the tracking page'],
+    ).catch((error) => console.warn('Customer reply not put on the contact log', error instanceof Error ? error.message : 'failed'));
+  }
+  const day = longDay(view.date);
+  if (reply === 'change') {
+    await createNotification('van_delivery', `Customer cannot do ${day}: order ${view.orderNumber}`, `${view.address[0] || 'The customer'} said the day does not suit on the tracking page. Arrange another day.`, { link: view.stopId ? '/van-routes' : '/mp', severity: 'warning' });
+  } else {
+    await createNotification('van_delivery', `Customer confirmed ${day}: order ${view.orderNumber}`, `${view.address[0] || 'The customer'} confirmed on the tracking page.`, { link: view.stopId ? '/van-routes' : '/mp' });
+  }
+  return { ...view, reply };
 }
