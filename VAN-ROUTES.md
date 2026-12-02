@@ -136,3 +136,11 @@ While a run is pending its orders keep their own delivery day and show on Pick M
 `POST /api/van-routes/:id/request-dates` emails MP (`MP_BOOKING_EMAIL`, default Mpservicesltd2020@gmail.com) the postcodes, pieces and weights with a link to `/schedule/<token>`. It needs a PLANNED run with stops, `RESEND_API_KEY`, `VAN_EMAIL_FROM` (or `RESEND_FROM_CONTACT`) and a web address (`MP_TRACKING_BASE_URL` or the Railway domain). Staging sends only to `VAN_EMAIL_TEST_TO`.
 
 The link needs no sign-in, works once, for 14 days, and only while the run is PLANNED. A newer email replaces it. The dates MP chooses apply straight away and raise a desk notification. Only a hash of the token is stored.
+
+## When the shop is told
+
+An order our driver takes (a van run, or an MP booking) goes to the shop as shipped, with its tracking link, only once a delivery date is saved. `delivery_date` on the run may be the same day as `date`; empty means not agreed yet.
+
+- Date saved before the van leaves or MP collects: the shop is told at that moment.
+- No date then: the order ships in the warehouse and its stock leaves, and the shop is told when the date is saved (`PATCH /api/van-routes/:id` with `delivery_date`, or `PATCH /api/mp/orders` with `deliveryDate`), or when the drop is marked delivered.
+- A run that has left without a delivery date stays on the Van routes list until then.

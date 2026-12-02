@@ -165,8 +165,8 @@ export async function loadTracking(token: string): Promise<TrackingView | null> 
   const address = (row.shipping_address && typeof row.shipping_address === 'object' ? row.shipping_address : {}) as Record<string, string>;
   const number = String(row.pick_list_number || '');
   // The day as it stands now: the order's own date, else the run's. The window holds only for the run's delivery day.
-  const runDay = stop ? (stop.run_delivery && stop.run_delivery > stop.date ? stop.run_delivery : stop.date) : row.slot_date || '';
-  const date = row.booked_date && (!stop || row.booked_date > stop.date) ? row.booked_date : runDay;
+  const runDay = (stop?.run_delivery && stop.run_delivery >= stop.date ? stop.run_delivery : row.slot_date) || '';
+  const date = row.booked_date && (!stop || row.booked_date >= stop.date) ? row.booked_date : runDay;
   const timed = date === runDay;
   const fallback = driverDefault();
   return {

@@ -10,6 +10,7 @@ import { fulfillPickListInMedusa } from '../../lib/medusa-fulfillment.js';
 import { takeStockForBookedCollection } from '../../lib/collection-stock.js';
 import { mpCartonLabels, mpDay } from '../../lib/mp.js';
 import { vanCollections } from '../../lib/mp-van.js';
+import { releaseDatedDeliveries } from '../../lib/van-routes.js';
 import { prepareMpTracking } from '../../lib/mp-tracking.js';
 
 const router = express.Router();
@@ -280,6 +281,8 @@ router.patch('/orders', authMiddleware, async (req: AuthRequest, res: Response) 
       params,
     );
     if (!updated.rows.length) return res.status(404).json({ error: 'Those orders are not waiting for MP' });
+    // Orders MP already has were waiting for this to be told to the shop.
+    if ('deliveryDate' in req.body) await releaseDatedDeliveries(pickListIds);
     return res.json({ saved: true });
   } catch (error) {
     return fail(res, 'save the change', error);

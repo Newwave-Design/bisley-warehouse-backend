@@ -251,6 +251,22 @@ async function markShopShipped(pickListId: string) {
   );
 }
 
+/** True when our driver has this order and nobody has saved its delivery date. `ours` is false when only a van run says so. */
+async function waitingForDeliveryDate(pickListId: string, ours: boolean): Promise<boolean> {
+  const found = await query(`SELECT to_regclass('van_route_stops') IS NOT NULL AS vans`);
+  const vans = found.rows[0]?.vans === true;
+  const state = await query(
+    `SELECT EXISTS (SELECT 1 FROM collection_bookings cb
+              WHERE cb.pick_list_id = $1 AND cb.courier = 'MP' AND cb.status <> 'cancelled' AND cb.delivery_date IS NOT NULL) AS booked_date${vans ? `,
+            EXISTS (SELECT 1 FROM van_route_stops s JOIN van_routes r ON r.id = s.route_id WHERE s.pick_list_id = $1 AND r.status IN ('OUT', 'DONE')) AS on_van,
+            EXISTS (SELECT 1 FROM van_route_stops s JOIN van_routes r ON r.id = s.route_id
+              WHERE s.pick_list_id = $1 AND (r.delivery_date IS NOT NULL OR s.outcome = 'delivered')) AS van_date` : ''}`,
+    [pickListId],
+  );
+  const row = state.rows[0] || {};
+  return (ours || row.on_van === true) && row.booked_date !== true && row.van_date !== true;
+}
+
 /**
  * Push one warehouse order to the shop.
  * APC and DX stay off the shop until the carrier shows the parcel is on its way.
@@ -291,6 +307,10 @@ export async function fulfillPickListInMedusa(pickListId: string, options?: { sh
   // Booked by hand (Proovia here, or on the Collections screen): the shop hears nothing until a person marks it collected.
   const handBooked = courier === 'PROOVIA' && isManualProoviaRef(pickList.booking_ref);
   if (pickList.waiting_collection || (handBooked && !pickList.booking_collected_at && !pickList.shop_shipped_at)) {
+    return { ok: true, skipped: true };
+  }
+  // Our driver (MP or the van): the shop hears nothing until a delivery date is agreed, or the drop is made.
+  if (!pickList.shop_shipped_at && (courier === 'MP' || courier === 'VAN' || courier === '') && await waitingForDeliveryDate(pickListId, courier !== '')) {
     return { ok: true, skipped: true };
   }
   const waitsForCarrier = (courier === 'APC' || courier === 'DX' || courier === 'PROOVIA') && !pickList.shop_shipped_at;

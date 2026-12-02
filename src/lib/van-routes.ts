@@ -116,6 +116,7 @@ export function ensureVanRoutes(): Promise<void> {
       await query(`ALTER TABLE van_routes ADD COLUMN IF NOT EXISTS schedule_answered_at TIMESTAMPTZ`);
       // The day the drops are made, when it is after the day the van's goods are collected.
       await query(`ALTER TABLE van_routes ADD COLUMN IF NOT EXISTS delivery_date DATE`);
+      await query(`ALTER TABLE pick_lists ADD COLUMN IF NOT EXISTS shop_shipped_at TIMESTAMP`);
       // What the van plan has written onto the order, so it can be taken back off. See syncOrders.
       await query(`ALTER TABLE pick_lists ADD COLUMN IF NOT EXISTS ships_unpackaged BOOLEAN NOT NULL DEFAULT false`);
       await query(`ALTER TABLE pick_lists ADD COLUMN IF NOT EXISTS van_delivery_set BOOLEAN NOT NULL DEFAULT false`);
@@ -509,6 +510,10 @@ const MP_DELIVERY = `COALESCE((SELECT to_char(cb.delivery_date, 'YYYY-MM-DD') FR
   WHERE cb.pick_list_id = s.pick_list_id AND cb.courier = 'MP' AND cb.status <> 'cancelled' AND cb.delivery_date IS NOT NULL LIMIT 1),
   to_char(r.delivery_date, 'YYYY-MM-DD')) AS mp_delivery`;
 
+const AWAITING_DELIVERY = `(van_routes.status IN ('OUT', 'DONE') AND van_routes.delivery_date IS NULL AND van_routes.departed_at > NOW() - INTERVAL '60 days'
+  AND EXISTS (SELECT 1 FROM van_route_stops s JOIN pick_lists pl ON pl.id = s.pick_list_id
+    WHERE s.route_id = van_routes.id AND pl.shop_shipped_at IS NULL AND pl.medusa_order_id LIKE 'order_%' AND s.outcome IS DISTINCT FROM 'delivered'))`;
+
 /** The day the customer gets the goods: the van's day, unless MP is delivering later. */
 export function deliveryDay(stop: { mpDelivery?: string | null }, routeDate: string): string {
   return stop.mpDelivery && stop.mpDelivery > routeDate ? stop.mpDelivery : routeDate;
@@ -533,6 +538,8 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
   if (filter.to) { params.push(filter.to); range.push(`route_date <= $${params.length}::date`); }
   if (range.length) where.push(filter.pending ? `((${range.join(' AND ')}) OR route_date IS NULL)` : range.join(' AND '));
   else if (!filter.pending && !filter.ids) where.push('route_date IS NOT NULL');
+  // A run that has left stays on the screen while the shop is still waiting for its delivery date.
+  if (filter.pending && range.length) where[where.length - 1] = `(${where[where.length - 1]} OR ${AWAITING_DELIVERY})`;
   const routes = await query(
     `SELECT *, to_char(route_date, 'YYYY-MM-DD') AS date_text, to_char(delivery_date, 'YYYY-MM-DD') AS delivery_text FROM van_routes ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY route_date, name, created_at`,
     params,
@@ -635,7 +642,8 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
     views.push({
       id: row.id,
       date,
-      deliveryDate: runDelivery,
+      // The agreed delivery date, which can be the van's own day. Null while none has been saved.
+      deliveryDate: date && row.delivery_text && row.delivery_text >= date ? (row.delivery_text as string) : null,
       datesAsked: row.schedule_sent_at ? { to: text(row.schedule_sent_to), at: new Date(row.schedule_sent_at).toISOString(), answeredAt: row.schedule_answered_at ? new Date(row.schedule_answered_at).toISOString() : null } : null,
       name: text(row.name),
       driverName: text(row.driver_name),
@@ -824,12 +832,12 @@ export async function syncOrders(): Promise<void> {
         AND cb.courier = 'MP' AND cb.status <> 'cancelled' AND cb.sent_at IS NULL
         AND cb.collection_date IS DISTINCT FROM to_char(r.route_date, 'YYYY-MM-DD')`,
   );
-  // A delivery day the run has caught up with or passed goes back to the run's own day.
+  // A delivery day the run has passed is no longer agreed.
   await query(
     `UPDATE collection_bookings cb SET delivery_date = NULL, updated_at = NOW()
        FROM van_route_stops s JOIN van_routes r ON r.id = s.route_id
       WHERE s.pick_list_id = cb.pick_list_id AND r.status NOT IN ('OUT', 'DONE')
-        AND cb.courier = 'MP' AND cb.status <> 'cancelled' AND cb.sent_at IS NULL AND cb.delivery_date <= r.route_date`,
+        AND cb.courier = 'MP' AND cb.status <> 'cancelled' AND cb.sent_at IS NULL AND cb.delivery_date < r.route_date`,
   );
   // Boxes held for an order that no longer needs one go to the next order, and the other way round.
   if (on.rows.length || off.rows.length) void computeBoxHolds().catch((error) => console.warn('Box holds not recomputed after a van change:', error?.message || error));
@@ -993,7 +1001,6 @@ export async function createRoute(input: RouteInput, actor: string): Promise<Cha
   const fields = routeFields(input);
   if (fields.delivery_date && !fields.route_date) throw new VanRouteError(400, 'Give the pickup date as well as the delivery date.');
   if (fields.delivery_date && String(fields.delivery_date) < String(fields.route_date)) throw new VanRouteError(400, 'The delivery date is before the van date.');
-  if (fields.delivery_date === fields.route_date) fields.delivery_date = null;
   let routeId = '';
   const result = await change(actor, 'Added a van', [], async (client) => {
     if (!fields.name) {
@@ -1022,7 +1029,6 @@ export async function updateRoute(id: string, input: RouteInput, actor: string):
     const day = String(('route_date' in fields ? fields.route_date : row.date_text) || '');
     if (fields.delivery_date && !day) throw new VanRouteError(400, 'Give the pickup date as well as the delivery date.');
     if (fields.delivery_date && String(fields.delivery_date) < day) throw new VanRouteError(400, 'The delivery date is before the van date.');
-    if (fields.delivery_date === day) fields.delivery_date = null;
     const altersPlan = movesDay || ['start_time', 'shift_minutes', 'break_minutes', 'load_length_mm', 'load_width_mm', 'load_height_mm', 'payload_kg'].some((column) => column in fields);
     if (altersPlan && row.status !== 'PLANNED') throw new VanRouteError(409, row.status === 'LOCKED' ? `${row.name} is locked. Unlock it before changing its day, hours or van size.` : `${row.name} has left the warehouse, so its day, hours and van size cannot be changed.`);
     // A run that gets its first date stops being called pending.
@@ -1035,8 +1041,8 @@ export async function updateRoute(id: string, input: RouteInput, actor: string):
       `UPDATE van_routes SET ${columns.map((column, i) => `${column} = $${i + 2}`).join(', ')} WHERE id = $1`,
       [id, ...columns.map((column) => fields[column])],
     );
-    // A delivery date the van day has caught up with is simply the van day.
-    await client.query('UPDATE van_routes SET delivery_date = NULL WHERE id = $1 AND delivery_date <= route_date', [id]);
+    // A delivery date the van day has passed is no longer agreed.
+    await client.query('UPDATE van_routes SET delivery_date = NULL WHERE id = $1 AND delivery_date < route_date', [id]);
     return { summary: movesDay ? `Moved ${row.name} from ${longDate(row.date_text)} to ${longDate((fields.route_date as string) || null)}` : `Changed ${fields.name || row.name} on ${longDate(row.date_text)}` };
   });
 }
@@ -1709,8 +1715,12 @@ export async function departRoute(id: string, input: { force?: boolean }, actor:
   // The tracking link goes on before the shop is told, so its shipped email carries it. Read again now the van has
   // left: arrival times then run from the time it really went.
   try {
-    const gone = route.deliveryDate ? route : await loadRoute(id);
-    const slots = new Map(gone.stops.filter((stop) => stop.pickListId).map((stop) => [stop.pickListId!, deliverySlot(gone.deliveryDate || gone.date, stop.timing?.arrive)]));
+    const gone = route.deliveryDate && route.deliveryDate > route.date ? route : await loadRoute(id);
+    // No agreed delivery date, no slot: the shop is told once one is saved.
+    const slots = new Map(gone.stops.filter((stop) => stop.pickListId).map((stop) => {
+      const day = stop.mpDelivery || gone.deliveryDate;
+      return [stop.pickListId!, day ? deliverySlot(day, stop.timing?.arrive) : { date: '', from: '', to: '' }];
+    }));
     await prepareMpTracking(shipped, slots);
   } catch (error) {
     console.warn('Making the van tracking links failed', error instanceof Error ? error.message : 'failed');
@@ -1735,7 +1745,40 @@ export async function recordOutcome(stopId: string, input: { outcome?: unknown; 
   if (stop.pickListId && value) {
     await noteOnOrders([stop.pickListId], actor, value === 'delivered' ? `Delivered by our van (${route.name})` : `Van delivery failed${text(input.note) ? `: ${text(input.note)}` : ''}`);
   }
+  // Delivered with no date ever saved: the shop can be told now.
+  if (stop.pickListId && value === 'delivered') await releaseDatedDeliveries([stop.pickListId]);
   return stopWithRoute(stopId);
+}
+
+/**
+ * Sends the tracking link and the shipped update for orders that have gone but were waiting for a delivery date.
+ * Orders still waiting, not yet gone, or already on the shop are left alone.
+ */
+export async function releaseDatedDeliveries(pickListIds: string[]): Promise<void> {
+  if (!pickListIds.length) return;
+  try {
+    const found = await query(
+      `SELECT pl.id, s.route_id,
+              COALESCE((SELECT to_char(cb.delivery_date, 'YYYY-MM-DD') FROM collection_bookings cb
+                 WHERE cb.pick_list_id = pl.id AND cb.courier = 'MP' AND cb.status <> 'cancelled' AND cb.delivery_date IS NOT NULL LIMIT 1),
+               to_char(r.delivery_date, 'YYYY-MM-DD'), CASE WHEN s.outcome = 'delivered' THEN to_char(r.route_date, 'YYYY-MM-DD') END) AS day
+         FROM pick_lists pl
+         LEFT JOIN van_route_stops s ON s.pick_list_id = pl.id
+         LEFT JOIN van_routes r ON r.id = s.route_id
+        WHERE pl.id = ANY($1::uuid[]) AND pl.shop_shipped_at IS NULL
+          AND (r.status IN ('OUT', 'DONE') OR EXISTS (SELECT 1 FROM collection_bookings cb
+                 WHERE cb.pick_list_id = pl.id AND cb.courier = 'MP' AND cb.status <> 'cancelled' AND cb.sent_at IS NOT NULL))`,
+      [pickListIds],
+    );
+    for (const row of found.rows as { id: string; route_id: string | null; day: string | null }[]) {
+      if (!row.day) continue;
+      const arrive = row.route_id ? (await loadRoute(row.route_id)).stops.find((entry) => entry.pickListId === row.id)?.timing?.arrive : undefined;
+      await prepareMpTracking([row.id], new Map([[row.id, deliverySlot(row.day, arrive)]]));
+      await fulfillPickListInMedusa(row.id);
+    }
+  } catch (error) {
+    console.warn('Sending the delivery date to the shop failed', error instanceof Error ? error.message : 'failed');
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

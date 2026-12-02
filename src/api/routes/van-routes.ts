@@ -6,7 +6,7 @@ import express, { Response } from 'express';
 import { authMiddleware, AuthRequest } from '../../middleware/auth.js';
 import { actorName } from '../../lib/pick-list-events.js';
 import {
-  VanRouteError, addStops, cleanCustomStop, createRoute, deleteRoute, departRoute, labelsForRoute, labelsForStop, markLabelsPrinted, ordersOnVans, recordOutcome, toTellCount, listChanges, loadCandidates, loadMap, loadRoute, loadRoutes, moveStop,
+  VanRouteError, addStops, cleanCustomStop, createRoute, deleteRoute, departRoute, labelsForRoute, labelsForStop, markLabelsPrinted, ordersOnVans, recordOutcome, releaseDatedDeliveries, toTellCount, listChanges, loadCandidates, loadMap, loadRoute, loadRoutes, moveStop,
   plan, quote, recordContact, removeStop, reorderRoute, setRouteStatus, stopWithRoute, stopsToTell, undoChange, updateRoute, updateStop,
 } from '../../lib/van-routes.js';
 import { alongRoute, emailTrip, orderCards, planTrip, tripCsv } from '../../lib/van-trip.js';
@@ -194,7 +194,10 @@ router.post('/:id/request-dates', handle(async (req) => {
 /** PATCH /api/van-routes/:id: date, name, driver, hours, van size, notes. */
 router.patch('/:id', handle(async (req) => {
   const change = await updateRoute(req.params.id, req.body || {}, actor(req));
-  return { change, route: await loadRoute(req.params.id) };
+  const route = await loadRoute(req.params.id);
+  // Orders that left without a delivery date were waiting for this to be told to the shop.
+  if (req.body?.delivery_date) await releaseDatedDeliveries(route.stops.flatMap((stop) => (stop.pickListId ? [stop.pickListId] : [])));
+  return { change, route };
 }));
 
 /** DELETE /api/van-routes/:id: remove the van. Its orders go back to the candidates. */
