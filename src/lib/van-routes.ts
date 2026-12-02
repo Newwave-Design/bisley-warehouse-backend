@@ -755,7 +755,8 @@ export async function loadMap(filter: { from?: string; to?: string; all?: boolea
       const place = places.get(stop.postcode);
       return place ? [{ id: stop.id, drop: index + 1, ...place, customerName: stop.customerName, pickListNumber: stop.pickListNumber, postcode: stop.postcode, arrive: stop.timing?.arrive || '' }] : [];
     });
-    const shape = await roadShape(stops.length ? [depot, ...stops, depot] : []);
+    // The run is drawn out to its last drop: it does not loop back to the warehouse.
+    const shape = await roadShape(stops.length ? [depot, ...stops] : []);
     if (shape.note) notes.add(shape.note);
     vans.push({ id: route.id, name: route.name, date: route.date, status: route.status, stops, line: shape.line, roads: shape.roads });
   }
@@ -1216,8 +1217,8 @@ export async function addStops(
     const count = stopIds.length;
     return { summary: `Added ${count} stop${count === 1 ? '' : 's'} to ${row.name} on ${longDate(row.date_text)}` };
   });
-  // With no position given, each new stop goes where it adds the least driving. Part of the same change for undo.
-  if (input.position == null) await resequence(routeId, { keep: true, newStopIds: stopIds });
+  // With no position given, the whole run is put in its shortest one-way order, nearest the warehouse first. Part of the same change for undo.
+  if (input.position == null) await resequence(routeId, { keep: false });
   await noteOnOrders(pickListIds, actor, `Planned on the van: ${routeName}, ${longDate(routeDate)}`);
   return { ...result, stopIds };
 }
@@ -1310,7 +1311,7 @@ export async function moveStop(stopId: string, input: { routeId?: string; positi
     note = `${gone ? 'Carried over' : 'Moved'} to the van: ${target.name}, ${longDate(target.date_text)}`;
     return { summary: `${gone ? 'Carried a stop over' : 'Moved a stop'} from ${source.name} on ${longDate(source.date_text)} to ${target.name} on ${longDate(target.date_text)}` };
   });
-  if (to !== from && input.position == null) await resequence(to, { keep: true, newStopIds: [stopId] });
+  if (to !== from && input.position == null) await resequence(to, { keep: false });
   if (note && stop.rows[0].pick_list_id) await noteOnOrders([stop.rows[0].pick_list_id], actor, note);
   return result;
 }

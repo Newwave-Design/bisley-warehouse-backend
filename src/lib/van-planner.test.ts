@@ -182,3 +182,10 @@ test('clock times', () => {
   assert.equal(parseClock('7.30'), null)
   assert.equal(clockTime(450), '07:30')
 })
+
+test('with no drive back, the run goes from the nearest drop to the furthest', () => {
+  // Drops along one road, 10, 20, 30 and 40 minutes out. The drive back counts for nothing.
+  const out = [0, 30, 10, 40, 20];
+  const drive = (a: number, b: number) => (b === 0 && a !== 0 ? 0 : Math.abs(out[a] - out[b]));
+  assert.deepEqual(bestOrder([1, 2, 3, 4], drive), [2, 4, 1, 3]);
+});
