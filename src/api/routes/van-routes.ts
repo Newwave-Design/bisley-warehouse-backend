@@ -9,6 +9,8 @@ import {
   VanRouteError, addStops, cleanCustomStop, createRoute, deleteRoute, departRoute, labelsForRoute, labelsForStop, markLabelsPrinted, ordersOnVans, recordOutcome, toTellCount, listChanges, loadCandidates, loadMap, loadRoute, loadRoutes, moveStop,
   plan, quote, recordContact, removeStop, reorderRoute, setRouteStatus, stopWithRoute, stopsToTell, undoChange, updateRoute, updateStop,
 } from '../../lib/van-routes.js';
+import { alongRoute, emailTrip, orderCards, planTrip, tripCsv } from '../../lib/van-trip.js';
+import { devAuthAllowed } from '../../lib/auth-config.js';
 import { dateEmail, sendDateEmail } from '../../lib/van-mail.js';
 import { HEAVY_KG, LUTON } from '../../lib/van-planner.js';
 import { driveProvider } from '../../lib/drive-times.js';
@@ -105,6 +107,27 @@ router.post('/plan', handle(async (req) => plan({
   includeWaiting: Boolean(req.body?.include_waiting),
   dryRun: Boolean(req.body?.dry_run),
 }, actor(req))));
+
+/** POST /api/van-routes/along: { destination }. Orders on the way there, with how far off the road each one is. Changes nothing. */
+router.post('/along', handle(async (req) => alongRoute({ destination: req.body?.destination })));
+
+/** POST /api/van-routes/cards: { pick_list_ids }. Flag and item pictures for the map's hover cards. */
+router.post('/cards', handle(async (req) => orderCards({ pick_list_ids: req.body?.pick_list_ids })));
+
+/** POST /api/van-routes/trip: { pick_list_ids }. The shortest route round those orders, with time and miles. Changes nothing. */
+router.post('/trip', handle(async (req) => planTrip({ pick_list_ids: req.body?.pick_list_ids, day_hours: req.body?.day_hours, end: req.body?.end })));
+
+/** POST /api/van-routes/trip/csv: the same route as a CSV file. */
+router.post('/trip/csv', handle(async (req, res) => {
+  const trip = await planTrip({ pick_list_ids: req.body?.pick_list_ids, day_hours: req.body?.day_hours, end: req.body?.end });
+  res.type('text/csv').attachment('delivery-route.csv').send(tripCsv(trip));
+}));
+
+/** POST /api/van-routes/trip/email: { to, destination, pick_list_ids }. Customer details leave the building, so only a signed-in person may send. */
+router.post('/trip/email', handle(async (req) => {
+  if (req.user?.id === '1' && !devAuthAllowed()) throw new VanRouteError(403, 'Only a person signed in to the warehouse can email a route.');
+  return emailTrip(req.body || {}, actorName(req.user));
+}));
 
 /** PATCH /api/van-routes/stops/:id: unload minutes, notes, and whether it goes without a carton. */
 router.patch('/stops/:id', handle(async (req) => {
