@@ -260,7 +260,11 @@ export interface RouteView {
   name: string;
   driverName: string;
   driverPhone: string;
-  /** PLANNED can be changed. LOCKED is fixed. OUT has left the warehouse and its orders are shipped. DONE is finished. */
+  /**
+   * PLANNED is planning: it can be changed, and once it has a collection date its orders can be picked. LOCKED is the
+   * booking confirmed: it is fixed, customers can be emailed and the van can be marked as left. OUT has left the warehouse
+   * and its orders are shipped. DONE is finished.
+   */
   status: 'PLANNED' | 'LOCKED' | 'OUT' | 'DONE';
   departedAt: string | null;
   /** Why it cannot be marked as left yet; empty when it can, or when it already has. */
@@ -705,7 +709,7 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
       driverPhone: text(row.driver_phone),
       status: row.status,
       departedAt: row.departed_at ? new Date(row.departed_at).toISOString() : null,
-      departBlock: row.status === 'OUT' || row.status === 'DONE' ? '' : departureBlock(date, ukToday(), stopViews),
+      departBlock: row.status === 'OUT' || row.status === 'DONE' ? '' : date && row.status === 'PLANNED' ? 'Confirm the booking first.' : departureBlock(date, ukToday(), stopViews),
       // The planned time until the van has gone, then the time it really left, so it agrees with the arrival times.
       startTime: left != null ? clockTime(left) : text(row.start_time),
       shiftMinutes: shift.shiftMinutes,
@@ -965,7 +969,7 @@ async function routeRow(client: PoolClient, id: string, opts: { forEdit?: boolea
   // The order of a run can still change once the van is out: that is when it most often does.
   if (opts.forEdit && row.status !== 'PLANNED' && !(opts.whileOut && row.status === 'OUT')) {
     throw new VanRouteError(409, row.status === 'LOCKED'
-      ? `${row.name} on ${row.date_text} is locked. Unlock it before changing its stops.`
+      ? `${row.name} on ${row.date_text} is confirmed. Reopen it before changing its stops.`
       : `${row.name} on ${row.date_text} has ${row.status === 'DONE' ? 'finished' : 'left the warehouse'}, so it cannot be changed.`);
   }
   return row;
@@ -1088,7 +1092,7 @@ export async function updateRoute(id: string, input: RouteInput, actor: string):
     if (fields.delivery_date && !day) throw new VanRouteError(400, 'Give the collection date as well as the delivery date.');
     if (fields.delivery_date && String(fields.delivery_date) < day) throw new VanRouteError(400, 'The delivery date is before the van date.');
     const altersPlan = movesDay || ['start_time', 'shift_minutes', 'break_minutes', 'load_length_mm', 'load_width_mm', 'load_height_mm', 'payload_kg'].some((column) => column in fields);
-    if (altersPlan && row.status !== 'PLANNED') throw new VanRouteError(409, row.status === 'LOCKED' ? `${row.name} is locked. Unlock it before changing its day, hours or van size.` : `${row.name} has left the warehouse, so its day, hours and van size cannot be changed.`);
+    if (altersPlan && row.status !== 'PLANNED') throw new VanRouteError(409, row.status === 'LOCKED' ? `${row.name} is confirmed. Reopen it before changing its day, hours or van size.` : `${row.name} has left the warehouse, so its day, hours and van size cannot be changed.`);
     // A run that gets its first date stops being called pending.
     if (fields.route_date && !row.date_text && /^Pending \d+$/.test(String(fields.name || row.name))) {
       const count = await client.query(`SELECT COUNT(*)::int AS n FROM van_routes WHERE route_date = $1::date`, [fields.route_date]);
@@ -1108,9 +1112,12 @@ export async function updateRoute(id: string, input: RouteInput, actor: string):
 export async function setRouteStatus(id: string, status: 'PLANNED' | 'LOCKED', actor: string): Promise<ChangeResult> {
   return change(actor, 'Changed a van', [id], async (client) => {
     const row = await routeRow(client, id);
-    if (row.status === 'OUT' || row.status === 'DONE') throw new VanRouteError(409, `${row.name} has left the warehouse, so it cannot be ${status === 'LOCKED' ? 'locked' : 'unlocked'}.`);
+    if (row.status === 'OUT' || row.status === 'DONE') throw new VanRouteError(409, `${row.name} has left the warehouse, so it cannot be ${status === 'LOCKED' ? 'confirmed' : 'reopened'}.`);
+    // Confirming is the booking: it needs a collection day and something to take.
+    if (status === 'LOCKED' && !row.date_text) throw new VanRouteError(409, `${row.name} has no collection date yet, so it cannot be confirmed.`);
+    if (status === 'LOCKED' && !(await client.query(`SELECT 1 FROM van_route_stops WHERE route_id = $1 LIMIT 1`, [id])).rows.length) throw new VanRouteError(409, `${row.name} has no drops, so there is nothing to confirm.`);
     await client.query(`UPDATE van_routes SET status = $2 WHERE id = $1`, [id, status]);
-    return { summary: `${status === 'LOCKED' ? 'Locked' : 'Unlocked'} ${row.name} on ${longDate(row.date_text)}` };
+    return { summary: `${status === 'LOCKED' ? 'Confirmed' : 'Reopened'} ${row.name} on ${longDate(row.date_text)}` };
   });
 }
 
@@ -1284,7 +1291,7 @@ export async function moveStop(stopId: string, input: { routeId?: string; positi
     }
     const source = await routeRow(client, from);
     const gone = source.status === 'OUT' || source.status === 'DONE';
-    if (source.status === 'LOCKED') throw new VanRouteError(409, `${source.name} on ${source.date_text} is locked. Unlock it before moving its stops.`);
+    if (source.status === 'LOCKED') throw new VanRouteError(409, `${source.name} on ${source.date_text} is confirmed. Reopen it before moving its stops.`);
     if (gone && stop.rows[0].outcome === 'delivered') throw new VanRouteError(409, 'That drop has been delivered, so it stays on its van.');
     const target = await routeRow(client, to, { forEdit: true });
     const current = await client.query(`SELECT id FROM van_route_stops WHERE route_id = $1 ORDER BY position, created_at`, [to]);
@@ -1521,7 +1528,7 @@ export async function quote(input: { pickListIds?: string[]; custom?: Record<str
     for (const extra of adding) {
       if (extra.drop.namedDelivery && extra.drop.namedDelivery !== route.date) reasons.push(`${extra.drop.pickListNumber} has a delivery day of ${extra.drop.namedDelivery} set on it`);
     }
-    if (route.status !== 'PLANNED') reasons.push('This van is locked');
+    if (route.status !== 'PLANNED') reasons.push('This van is confirmed');
     const shift = problem.routes[0].shift;
     quotes.push({
       ...result,

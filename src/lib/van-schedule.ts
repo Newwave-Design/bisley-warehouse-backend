@@ -34,7 +34,7 @@ export function requestEmail(route: Pick<RouteView, 'name' | 'date' | 'deliveryD
       '',
       ...dropLines(route),
       '',
-      `Choose the dates here. The link works for ${MP_LINK_DAYS} days, and you can change the dates with it until we lock the run:`,
+      `Choose the dates here. The link works for ${MP_LINK_DAYS} days, and you can change the dates with it until we confirm the run:`,
       link,
       '',
       'Thank you,',
@@ -73,7 +73,7 @@ export function runSheetEmail(route: Pick<RouteView, 'name' | 'date' | 'delivery
 
 export async function sendDateRequest(routeId: string, actor: string, reminder = false): Promise<{ to: string }> {
   const route = await loadRoute(routeId);
-  if (route.status !== 'PLANNED') throw new VanRouteError(409, `${route.name} is locked or has left, so its dates cannot be changed by link.`);
+  if (route.status !== 'PLANNED') throw new VanRouteError(409, `${route.name} is confirmed or has left, so its dates cannot be changed by link.`);
   if (!route.stops.length) throw new VanRouteError(409, 'Put the orders on the run first, so MP can see what it is.');
   const base = baseUrl();
   if (!base) throw new VanRouteError(503, 'No web address is set for the link. Add MP_TRACKING_BASE_URL to the warehouse service.');
@@ -131,7 +131,7 @@ button{font-size:16px;font-weight:700;background:#111;color:#fff;border:0;border
 </head><body><main><p class="brand">BISLEY</p>${body}</main></body></html>`;
 }
 
-const gone = () => ({ status: 404, html: page('<h1>This link is no longer open</h1><p>It has run out, been replaced by a newer email, or the run has been locked or collected. Please contact Bisley to change the dates.</p>') });
+const gone = () => ({ status: 404, html: page('<h1>This link is no longer open</h1><p>It has run out, been replaced by a newer email, or the run has been confirmed or collected. Please contact Bisley to change the dates.</p>') });
 
 async function routeFor(token: string): Promise<string | null> {
   if (!/^[A-Za-z0-9_-]{32}$/.test(token)) return null;
@@ -197,6 +197,6 @@ export async function answerDateRequest(token: string, collection: string, deliv
   return {
     status: 200,
     html: page(`<h1>Thank you</h1><p>${escape(route.name)} is set.</p><p><b>Collection:</b> ${escape(longDay(collection))}<br><b>Delivery:</b> ${escape(longDay(delivery))}</p>
-<p>${sheet}</p><p class="small">To change these, open the same link again. It stops working once we lock the run.</p>`),
+<p>${sheet}</p><p class="small">To change these, open the same link again. It stops working once we confirm the run.</p>`),
   };
 }

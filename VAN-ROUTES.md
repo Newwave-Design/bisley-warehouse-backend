@@ -169,3 +169,11 @@ An order our driver takes (a van run, or an MP booking) goes to the shop as ship
 ## The map
 
 `GET /map` and `POST /along` only return orders whose items are all in stock (`inStock` on a candidate), including a part split off a larger order. Orders waiting for stock are left off the map; `GET /candidates` still lists them.
+
+## Planning, picking, confirmed
+
+A run is only a plan until its booking is confirmed (`POST /:id/lock`, status `LOCKED`; `POST /:id/unlock` reopens it).
+
+- Planning (`PLANNED`): drops, dates and van can change freely. Nothing goes to customers or the shop.
+- Once the run has a collection date its orders can be picked on the scanner and queued for collection.
+- Confirmed (`LOCKED`): needs a collection date and at least one drop. Only now can customers be emailed their day and the van be marked as left, which ships the orders and tells the shop. A planned run answers `depart` with "Confirm the booking first."
