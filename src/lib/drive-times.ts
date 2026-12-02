@@ -68,6 +68,19 @@ export function cleanPostcode(value: unknown): string {
   return `${compact.slice(0, -3)} ${compact.slice(-3)}`;
 }
 
+/** A postcode Royal Mail has retired still has its last known spot. Customers go on giving old ones, so the order is placed there. */
+async function retiredPostcode(postcode: string): Promise<{ latitude: number; longitude: number } | null> {
+  try {
+    const response = await fetch(`https://api.postcodes.io/terminated_postcodes/${encodeURIComponent(postcode)}`, { signal: AbortSignal.timeout(15000) });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { result?: { latitude?: number; longitude?: number } | null };
+    const { latitude, longitude } = body.result || {};
+    return typeof latitude === 'number' && typeof longitude === 'number' && Number.isFinite(latitude) && Number.isFinite(longitude) ? { latitude, longitude } : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Looks up postcodes not seen before and returns every one that could be found. */
 export async function geocodePostcodes(postcodes: string[]): Promise<Map<string, Place>> {
   await ensureDriveTimeTables();
@@ -97,7 +110,7 @@ export async function geocodePostcodes(postcodes: string[]): Promise<Map<string,
       for (const entry of body.result || []) {
         const postcode = cleanPostcode(entry.query);
         if (!postcode) continue;
-        const hit = entry.result && Number.isFinite(entry.result.latitude) && Number.isFinite(entry.result.longitude) ? entry.result : null;
+        const hit = (entry.result && Number.isFinite(entry.result.latitude) && Number.isFinite(entry.result.longitude) ? entry.result : null) ?? (await retiredPostcode(postcode));
         if (hit) places.set(postcode, { lat: hit.latitude, lng: hit.longitude });
         await query(
           `INSERT INTO van_geocodes (postcode, lat, lng, found) VALUES ($1, $2, $3, $4)

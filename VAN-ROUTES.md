@@ -16,7 +16,7 @@ Code: `src/lib/van-planner.ts` (the rules, no database), `src/lib/drive-times.ts
 
 ## Drive times
 
-Postcodes are looked up on postcodes.io. Drive times are road times from Google Routes (`GOOGLE_MAPS_API_KEY`) or openrouteservice (`ORS_API_KEY`), kept in the database so each pair of places is asked for once. **With neither key set, times are estimated from the straight-line distance** and every answer says `driveSource: "estimate"`. `VAN_DRIVE_FACTOR` (default 1.1) scales every time, because a loaded Luton is slower than a car.
+Postcodes are looked up on postcodes.io. A postcode Royal Mail has retired is placed at its last known spot. Drive times are road times from Google Routes (`GOOGLE_MAPS_API_KEY`) or openrouteservice (`ORS_API_KEY`), kept in the database so each pair of places is asked for once. **With neither key set, times are estimated from the straight-line distance** and every answer says `driveSource: "estimate"`. `VAN_DRIVE_FACTOR` (default 1.1) scales every time, because a loaded Luton is slower than a car.
 
 `POST /plan` groups a long list with estimates, then checks and orders each van with road times, so the cost of road lookups stays small.
 
