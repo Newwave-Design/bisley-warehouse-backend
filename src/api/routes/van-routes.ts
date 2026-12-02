@@ -119,7 +119,7 @@ router.post('/trip', handle(async (req) => planTrip({ pick_list_ids: req.body?.p
 
 /** POST /api/van-routes/trip/csv: the same route as a CSV file. */
 router.post('/trip/csv', handle(async (req, res) => {
-  const trip = await planTrip({ pick_list_ids: req.body?.pick_list_ids, day_hours: req.body?.day_hours, end: req.body?.end });
+  const trip = await planTrip({ pick_list_ids: req.body?.pick_list_ids, day_hours: req.body?.day_hours, end: req.body?.end }, true);
   res.type('text/csv').attachment('delivery-route.csv').send(tripCsv(trip));
 }));
 
