@@ -123,7 +123,9 @@ async function pickedOrders(ids: string[], fresh: boolean): Promise<Open> {
  * destination. The screen decides how wide to look, so widening it does not ask again.
  */
 export async function alongRoute(input: { destination?: unknown }) {
-  const [destination, depot, { list: candidates, dues }] = await Promise.all([findDestination(input.destination), depotPlace(), openOrders(true)]);
+  const [destination, depot, { list: open, dues }] = await Promise.all([findDestination(input.destination), depotPlace(), openOrders(true)]);
+  // Only orders whose items are in stock are offered for a run.
+  const candidates = open.filter((order) => order.inStock);
   const shape = await roadShape([depot, destination]);
   const places = await geocodePostcodes(candidates.map((order) => order.postcode));
   const orders = candidates.flatMap((order) => {

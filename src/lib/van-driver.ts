@@ -40,7 +40,8 @@ function page(body: string): string {
 h1{font-size:22px;margin:4px 0}.brand{font-weight:700;letter-spacing:2px}.drop{background:#fff;border-radius:12px;padding:14px;margin:12px 0}.drop h2{font-size:17px;margin:0 0 4px}
 p{margin:4px 0}.small{color:#555;font-size:14px}.done{color:#047857;font-weight:700}.failed{color:#b91c1c;font-weight:700}.note{background:#fef3c7;border-radius:8px;padding:10px;font-weight:700}
 input{font-size:16px;padding:10px;width:100%;box-sizing:border-box;margin:8px 0;border:1px solid #bbb;border-radius:8px}label{display:block;font-size:14px;color:#555}.row{display:flex;gap:8px}
-button{flex:1;font-size:16px;font-weight:700;border:0;border-radius:8px;padding:14px;color:#fff;background:#047857}button.no{background:#b91c1c}button.undo{background:#fff;color:#111;border:1px solid #999;padding:8px}a{color:#1d4ed8}</style>
+button{flex:1;font-size:16px;font-weight:700;border:0;border-radius:8px;padding:14px;color:#fff;background:#047857}button.no{background:#b91c1c}button.undo{background:#fff;color:#111;border:1px solid #999;padding:8px}a{color:#1d4ed8}
+.go,.snap{display:block;text-align:center;font-size:16px;font-weight:700;border-radius:8px;padding:12px;margin:8px 0;text-decoration:none;cursor:pointer}.go{background:#1d4ed8;color:#fff}.snap{background:#fff;color:#111;border:2px solid #111}.snap.got{border-color:#047857;color:#047857}.snap input{display:none}.shot{display:none;width:100%;border-radius:8px;margin:0 0 8px}</style>
 </head><body><main><p class="brand">BISLEY</p>${body}</main>
 <script>
 // A photo is made small in the browser before it is sent, so it goes on a weak signal.
@@ -48,7 +49,12 @@ document.querySelectorAll('input[type=file]').forEach(function (pick) {
   pick.addEventListener('change', function () {
     var file = pick.files && pick.files[0];
     var keep = pick.form.querySelector('input[name=photo]');
+    var words = pick.form.querySelector('.snap span');
+    var shot = pick.form.querySelector('.shot');
     keep.value = '';
+    pick.parentNode.className = 'snap';
+    words.textContent = 'Take photo';
+    shot.style.display = 'none';
     if (!file) return;
     var picture = new Image();
     picture.onload = function () {
@@ -58,6 +64,10 @@ document.querySelectorAll('input[type=file]').forEach(function (pick) {
       canvas.height = Math.round(picture.height * scale);
       canvas.getContext('2d').drawImage(picture, 0, 0, canvas.width, canvas.height);
       keep.value = canvas.toDataURL('image/jpeg', 0.7);
+      shot.src = keep.value;
+      shot.style.display = 'block';
+      pick.parentNode.className = 'snap got';
+      words.textContent = 'Photo added. Take again';
       URL.revokeObjectURL(picture.src);
     };
     picture.src = URL.createObjectURL(file);
@@ -76,11 +86,12 @@ function dropCard(stop: StopView, index: number, live: boolean): string {
     ? `<form method="post"><input type="hidden" name="stop" value="${stop.id}"><div class="row"><button class="undo" name="outcome" value="clear">Undo</button></div></form>`
     : `<form method="post"><input type="hidden" name="stop" value="${stop.id}">
 <input name="received_by" maxlength="120" placeholder="Received by" aria-label="Received by">
-<label>Photo<input type="file" accept="image/*" capture="environment"></label><input type="hidden" name="photo">
+<label class="snap"><span>Take photo</span><input type="file" accept="image/*" capture="environment"></label><img class="shot" alt="Delivery photo"><input type="hidden" name="photo">
 <input name="note" maxlength="300" placeholder="Reason, if not delivered" aria-label="Reason, if not delivered">
 <div class="row"><button name="outcome" value="delivered">Delivered</button><button class="no" name="outcome" value="failed">Not delivered</button></div></form>`;
   return `<section class="drop"><h2>${index + 1}. ${escape(stop.customerName)}</h2>
-<p><a href="https://maps.google.com/?q=${encodeURIComponent(address)}">${escape(address)}</a></p>
+<p>${escape(address)}</p>
+${stop.outcome ? '' : `<a class="go" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(address)}">Directions</a>`}
 ${phone ? `<p><a href="tel:${phone}">${escape(stop.phone)}</a></p>` : ''}
 <p class="small">${stop.pickListNumber ? `${escape(stop.pickListNumber)}: ` : ''}${escape(stop.items.map((item) => `${item.qty} x ${item.title}`).join(', '))}</p>
 <p class="small">${stop.load.pieces} ${stop.load.pieces === 1 ? 'piece' : 'pieces'}${stop.timing?.arrive ? `, planned for about ${stop.timing.arrive}` : ''}${stop.roomOfChoice ? '. Room of choice' : ''}</p>

@@ -142,7 +142,7 @@ A route reads back with `datesAsked` (`at`, `to`, `answeredAt`, `expired`), `mpL
 
 `POST /api/van-routes/:id/run-sheet` emails MP every drop in order: name, address, phone, items, pieces and notes, with the driver's link `/run/<token>`. It needs a collection date and at least one drop. It is also sent when MP chooses dates.
 
-The driver's page needs no sign-in. It lists the drops, and once the run is marked as left it has Delivered, Not delivered (with a reason) and Undo for each. Not delivered raises a desk warning. Delivered takes who received it and a photo (kept in `van_stop_proof`; a stop reads back with `proof`, and `GET /api/van-routes/stops/:id/proof` returns the photo). The link for a run never changes and stops working three days after the run is done.
+The driver's page needs no sign-in. It lists every drop with a Directions button (Google Maps) and a Take photo button that opens the phone's camera, and once the run is marked as left it has Delivered, Not delivered (with a reason) and Undo for each. Not delivered raises a desk warning. Delivered takes who received it and a photo (kept in `van_stop_proof`; a stop reads back with `proof`, and `GET /api/van-routes/stops/:id/proof` returns the photo). The link for a run never changes and stops working three days after the run is done.
 
 ## What the customer gets
 
@@ -165,3 +165,7 @@ An order our driver takes (a van run, or an MP booking) goes to the shop as ship
 - Date saved before the van leaves or MP collects: the shop is told at that moment.
 - No date then: the order ships in the warehouse and its stock leaves, and the shop is told when the date is saved (`PATCH /api/van-routes/:id` with `delivery_date`, or `PATCH /api/mp/orders` with `deliveryDate`), or when the drop is marked delivered.
 - A run that has left without a delivery date stays on the Van routes list until then.
+
+## The map
+
+`GET /map` and `POST /along` only return orders whose items are all in stock (`inStock` on a candidate), including a part split off a larger order. Orders waiting for stock are left off the map; `GET /candidates` still lists them.

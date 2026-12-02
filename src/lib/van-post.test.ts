@@ -68,3 +68,20 @@ test('a customer who cannot do the day needs another day, until the drop moves',
   assert.equal(contactState([entry('told', '2026-12-04'), entry('no_answer', null)], '2026-12-04').status, 'told')
   assert.equal(contactState([entry('told', '2026-12-04')], '2026-12-08').status, 'retell')
 })
+
+test('an order is in stock when nothing on it waits for stock, even when unpaid or with no box', async () => {
+  const { readiness } = await import('./van-routes.js')
+  assert.equal(readiness({ waiting_on: [{ kind: 'packaging' }] } as any).inStock, true)
+  assert.equal(readiness({ waiting_on: [{ kind: 'payment' }] } as any).inStock, true)
+  assert.equal(readiness({ waiting_on: [{ kind: 'stock', sku: 'A', assigned: 0, need: 1 }] } as any).inStock, false)
+  assert.equal(readiness(undefined).inStock, false)
+})
+
+test('the driver page lists every drop with directions and a photo button', async () => {
+  const { runPage } = await import('./van-driver.js')
+  const stop = (id: string, name: string, outcome: string | null) => ({ id, customerName: name, phone: '07000 000000', addressLines: ['1 Test Street', 'Newport'], postcode: 'NP19 7SR', pickListNumber: 'PL-1', items: [{ qty: 1, title: 'Cabinet' }], load: { pieces: 1 }, timing: null, roomOfChoice: false, notes: '', outcome, outcomeNote: '', proof: null })
+  const html = runPage({ name: 'Run', date: '2026-12-04', deliveryDate: '2026-12-04', status: 'OUT', stops: [stop('a', 'Sam', null), stop('b', 'Alex', 'delivered')] } as any)
+  assert.ok(html.includes('1. Sam') && html.includes('2. Alex'))
+  assert.equal(html.split('maps/dir/?api=1&destination=1%20Test%20Street%2C%20Newport%2C%20NP19%207SR').length - 1, 1)
+  assert.equal(html.split('<span>Take photo</span><input type="file" accept="image/*" capture="environment">').length - 1, 1)
+})

@@ -309,6 +309,8 @@ export interface Candidate extends Drop {
   waitingOn: string[];
   /** Stock is in but there is no box, tray or sleeve for it: it could go on the van as it is. */
   noBox: boolean;
+  /** Every item is in for this order. */
+  inStock: boolean;
   unloadMinutes: number;
   createdAt: string | null;
   /** Minutes from the warehouse, one way. Null when the postcode cannot be found. */
@@ -738,7 +740,9 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
 
 /** What the map draws: the warehouse, each van's drops and line, and the orders still waiting for a van. */
 export async function loadMap(filter: { from?: string; to?: string; all?: boolean } = {}) {
-  const [routes, candidates, depot] = await Promise.all([loadRoutes({ from: filter.from, to: filter.to, pending: true }), loadCandidates({ all: filter.all }), depotPlace()]);
+  const [routes, open, depot] = await Promise.all([loadRoutes({ from: filter.from, to: filter.to, pending: true }), loadCandidates({ all: filter.all }), depotPlace()]);
+  // The map only offers orders whose items are in.
+  const candidates = open.filter((candidate) => candidate.inStock);
   const places = await geocodePostcodes([...routes.flatMap((route) => route.stops.map((stop) => stop.postcode)), ...candidates.map((candidate) => candidate.postcode)]);
   const notes = new Set<string>();
   const vans = [];
@@ -840,8 +844,8 @@ async function candidatesFor(filter: { all?: boolean; pickListIds?: string[] }, 
 }
 
 /** Whether the warehouse could pick this order for a van. A missing box does not stop a van load. */
-export function readiness(holdup: Holdup | undefined): { ready: boolean; waitingOn: string[]; noBox: boolean } {
-  if (!holdup) return { ready: false, waitingOn: ['Not in the pick queue'], noBox: false };
+export function readiness(holdup: Holdup | undefined): { ready: boolean; waitingOn: string[]; noBox: boolean; inStock: boolean } {
+  if (!holdup) return { ready: false, waitingOn: ['Not in the pick queue'], noBox: false, inStock: false };
   const waitingOn: string[] = [];
   let blocked = false;
   let noBox = false;
@@ -851,7 +855,8 @@ export function readiness(holdup: Holdup | undefined): { ready: boolean; waiting
     else if (item.kind === 'stock') { waitingOn.push(`Waiting for stock: ${item.sku} (${item.assigned} of ${item.need} in)`); blocked = true; }
     else if (item.kind === 'packaging') noBox = true;
   }
-  return { ready: !blocked, waitingOn, noBox: noBox && !blocked };
+  // In stock: every item is in for this order, whether it is the whole order or a part split off it.
+  return { ready: !blocked, waitingOn, noBox: noBox && !blocked, inStock: !holdup.waiting_on.some((item) => item.kind === 'stock') };
 }
 
 /**
