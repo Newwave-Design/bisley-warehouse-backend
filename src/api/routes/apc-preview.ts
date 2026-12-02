@@ -28,7 +28,7 @@ import { mpDay } from '../../lib/mp.js';
 import { isWhiteGlove, WHITE_GLOVE_MESSAGE } from '../../lib/delivery-services.js';
 import { ordersOnVans } from '../../lib/van-routes.js';
 import { cancelProoviaOrder, createProoviaOrder, fetchProoviaLabel, ProoviaError, prooviaConfigured, quoteProovia } from '../../lib/proovia.js';
-import { dropProoviaLabel, isManualProoviaRef, manualProoviaQuote, manualProoviaRef, PROOVIA_LABEL_LIMIT, prooviaLabelFormat, readProoviaLabel, saveProoviaLabel } from '../../lib/proovia-manual.js';
+import { dropProoviaLabel, isManualProoviaRef, manualDates, manualProoviaQuote, manualProoviaRef, PROOVIA_LABEL_LIMIT, prooviaLabelFormat, readProoviaLabel, saveProoviaLabel } from '../../lib/proovia-manual.js';
 
 function randomBatch(): string {
   return Math.random().toString(16).slice(2, 10).padEnd(8, '0');
@@ -249,6 +249,9 @@ router.get('/collection-days', authMiddleware, (req: AuthRequest, res: Response)
   }
   res.json({ days });
 });
+
+/** Whether Proovia is booked by hand (no API key), so the screens ask only for the two dates. */
+router.get('/proovia/mode', authMiddleware, (_req: AuthRequest, res: Response) => res.json({ manual: !prooviaConfigured() }));
 
 router.post('/quote', authMiddleware, async (req: AuthRequest, res: Response) => {
   const pieces = asList<PieceInput>(req.body?.pieces).slice(0, 20);
@@ -862,6 +865,9 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
   const serviceName = courier === 'SGK' ? 'SGK home delivery' : courier === 'MP' ? 'MP driver' : text(req.body?.serviceName).trim().slice(0, 120);
   if (!serviceCode) return res.status(400).json({ error: 'Choose a service' });
 
+  // Booked on Proovia's own site: only the two dates are recorded, so no box sizes are needed.
+  const byHand = courier === 'PROOVIA' && !prooviaConfigured();
+  let deliveryDate: string | null = null;
   const pieces = asList<any>(req.body?.pieces).slice(0, 20).map((piece) => ({
     sku: text(piece?.sku).trim(),
     itemSku: text(piece?.itemSku).trim().slice(0, 120),
@@ -871,8 +877,8 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
     widthCm: text(piece?.widthCm).trim(),
     heightCm: text(piece?.heightCm).trim(),
     // SGK is sent a list of items, not box sizes, so a box without a size still goes.
-  })).filter((piece) => courier === 'SGK' || courier === 'MP' ? (piece.itemSku || piece.title) : (piece.weightKg && piece.lengthCm && piece.widthCm && piece.heightCm));
-  if (!pieces.length) return res.status(400).json({ error: 'Add at least one box' });
+  })).filter((piece) => byHand ? true : courier === 'SGK' || courier === 'MP' ? (piece.itemSku || piece.title) : (piece.weightKg && piece.lengthCm && piece.widthCm && piece.heightCm));
+  if (!pieces.length && !byHand) return res.status(400).json({ error: 'Add at least one box' });
 
   // One booking per order at a time, so a double click cannot buy two collections.
   if (bookingsInFlight.has(pickListId)) {
@@ -1024,13 +1030,15 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
         console.error('Royal Mail rejected the parcel', message);
         return res.status(502).json({ error: message });
       }
-    } else if (courier === 'PROOVIA' && !prooviaConfigured()) {
+    } else if (byHand) {
       // Booked on Proovia's own site. Recorded here so the label can be attached and printed.
-      const chosen = manualProoviaQuote().collectionDates.find((day) => day.date === text(req.body?.collectionDate).trim());
-      if (!chosen) return res.status(400).json({ error: 'Choose a Proovia collection day' });
+      const dates = manualDates(req.body?.collectionDate, req.body?.deliveryDate);
+      if ('error' in dates) return res.status(400).json({ error: dates.error });
+      deliveryDate = dates.delivery;
+      bookedName = 'Proovia';
       waybill = manualProoviaRef();
       orderNumber = waybill;
-      collectionDate = chosen.date;
+      collectionDate = dates.collection;
       savedPieces = pieces.map((piece, index) => ({
         reference: (piece.sku || piece.title || 'Box').slice(0, 30),
         trackingNumber: index === 0 ? waybill : '',
@@ -1326,11 +1334,11 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
         const inserted = await client.query(
           `INSERT INTO collection_bookings
              (pick_list_id, sku, courier, service_code, service_name, waybill, apc_order_number,
-              collection_postcode, delivery_postcode, delivery_summary, pieces, status, collection_date, direction, outcome, driver_notes)
-           VALUES ($1, $2, $12, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, 'booked', $11, $13, $14, $15)
+              collection_postcode, delivery_postcode, delivery_summary, pieces, status, collection_date, direction, outcome, driver_notes, delivery_date)
+           VALUES ($1, $2, $12, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, 'booked', $11, $13, $14, $15, $16)
            RETURNING id, pick_list_id, sku, courier, service_code, service_name, waybill,
-                     collection_postcode, delivery_postcode, delivery_summary, pieces, status, collection_date, direction, outcome, driver_notes, sent_at`,
-          [pickListId, row.sku, bookedService, bookedName || null, row.waybill, row.orderNumber || null, collectionPostcode, deliveryPostcode, summary, JSON.stringify(row.pieces), collectionDate, courier, returning ? 'return' : 'outbound', returning ? outcome : null, courier === 'SGK' ? (text(req.body?.driverNotes).trim().slice(0, 500) || null) : null]
+                     collection_postcode, delivery_postcode, delivery_summary, pieces, status, collection_date, direction, outcome, driver_notes, sent_at, apc_order_number, delivery_date`,
+          [pickListId, row.sku, bookedService, bookedName || null, row.waybill, row.orderNumber || null, collectionPostcode, deliveryPostcode, summary, JSON.stringify(row.pieces), collectionDate, courier, returning ? 'return' : 'outbound', returning ? outcome : null, courier === 'SGK' ? (text(req.body?.driverNotes).trim().slice(0, 500) || null) : null, deliveryDate]
         );
         saved.push(inserted.rows[0]);
       }
@@ -1384,7 +1392,7 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
       }
     }
     // SGK collects later: the order ships, and stock leaves, when the queue is marked sent.
-    if (!returning && courier !== 'SGK' && courier !== 'MP') {
+    if (!returning && !byHand && courier !== 'SGK' && courier !== 'MP') {
       await shipBookedPickList(pickListId, bookedBy).catch((error) => {
         console.warn('Marking the booked order shipped failed', error instanceof Error ? error.message : 'failed');
       });
@@ -1395,7 +1403,7 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
       if (!isManualProoviaRef(waybill)) warmLabel(lead.id, 'PDF');
     }
     res.status(201).json({ booked: true, waybill, bookings: saved, replacement });
-    if (!returning && courier !== 'SGK' && courier !== 'MP') {
+    if (!returning && !byHand && courier !== 'SGK' && courier !== 'MP') {
       const bookedFor = pickListId;
       const bookedUser = text(req.user?.id);
       void fulfillPickListInMedusa(bookedFor).catch((error) => {
@@ -1444,7 +1452,7 @@ router.get('/bookings', authMiddleware, async (_req: AuthRequest, res: Response)
     const result = await query(
       `SELECT id, pick_list_id, sku, courier, service_code, service_name, waybill,
               collection_postcode, delivery_postcode, delivery_summary, pieces, status, collection_date,
-              direction, outcome, created_at, sent_at, driver_notes, apc_order_number,
+              direction, outcome, created_at, sent_at, driver_notes, apc_order_number, delivery_date,
               EXISTS (SELECT 1 FROM proovia_labels l WHERE l.order_ref = collection_bookings.apc_order_number) AS label_attached
        FROM collection_bookings
        WHERE status <> 'cancelled'

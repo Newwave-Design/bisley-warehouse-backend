@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isManualProoviaRef, manualProoviaDue, manualProoviaQuote, manualProoviaRef, prooviaLabelFormat } from './proovia-manual.js';
+import { isManualProoviaRef, manualDates, manualProoviaDue, manualProoviaQuote, manualProoviaRef, prooviaLabelFormat } from './proovia-manual.js';
 import { parseServiceCode, prooviaCustomerTracking } from './proovia.js';
 
 test('offers working days only, ground and first floor', () => {
@@ -8,6 +8,15 @@ test('offers working days only, ground and first floor', () => {
   const quote = manualProoviaQuote(new Date('2026-12-24T09:00:00Z'));
   assert.deepEqual(quote.collectionDates.slice(0, 2).map((day) => day.date), ['24/12/2026', '29/12/2026']);
   assert.deepEqual(quote.services.map((service) => parseServiceCode(service.code).level), ['ground', 'first_floor']);
+});
+
+test('takes a collection date and a delivery date', () => {
+  const now = new Date('2026-12-02T10:00:00Z');
+  assert.deepEqual(manualDates('2026-12-05', '2026-12-08', now), { collection: '05/12/2026', delivery: '08/12/2026' });
+  assert.deepEqual(manualDates('03/12/2026', '', now), { collection: '03/12/2026', delivery: null });
+  assert.ok('error' in manualDates('2026-12-01', '2026-12-08', now));
+  assert.ok('error' in manualDates('2026-12-08', '2026-12-05', now));
+  assert.ok('error' in manualDates('2026-02-31', '', now));
 });
 
 test('keeps its own reference out of customer tracking', () => {
