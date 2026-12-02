@@ -514,9 +514,9 @@ router.post('/sessions/:id/scans/:scanId/reassign', authMiddleware, async (req: 
       userId: toUuidOrNull(req.user?.id),
       holdingLocationId: await getHoldingLocation(),
     });
-    logger.info(`[stock-in] ${req.user?.email} corrected ${done.units}x ${done.old_sku} to ${done.sku} (code ${done.barcode ?? 'none'})`);
+    logger.info(`[stock-in] ${req.user?.email} corrected ${done.units}x ${done.old_sku} to ${done.sku} (code ${done.barcode ?? 'none'})${done.also_units ? `, and ${done.also_units} more in ${done.also_sessions} saved check-in(s)` : ''}`);
     res.json({ success: true, ...done });
-    if (done.completed) void stockArrived([done.old_sku, done.sku]);
+    if (done.stock_skus.length) void stockArrived(done.stock_skus);
   } catch (err) {
     if (err instanceof ReassignError) return res.status(err.status).json({ error: err.message });
     logger.error(`Failed to reassign scan: ${err instanceof Error ? err.message : JSON.stringify(err)}`);
