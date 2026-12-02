@@ -251,6 +251,15 @@ export async function ensurePackagingSchema() {
       ON collection_bookings (pick_list_id, sku, direction)
       WHERE status <> 'cancelled'`,
 
+    // The label for a Proovia collection booked by hand, uploaded on the desk.
+    `CREATE TABLE IF NOT EXISTS proovia_labels (
+      order_ref VARCHAR(32) PRIMARY KEY,
+      content BYTEA NOT NULL,
+      format VARCHAR(4) NOT NULL,
+      uploaded_by VARCHAR(160),
+      uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+
     `CREATE TABLE IF NOT EXISTS booking_templates (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       name VARCHAR(160) NOT NULL,

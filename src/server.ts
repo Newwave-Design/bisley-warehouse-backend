@@ -121,6 +121,9 @@ const corsOptions = {
 app.use('/api/webhooks', cors(corsOptions));
 app.use('/api/webhooks', webhooksRoutes);
 
+// An attached Proovia label is bigger than the default body limit.
+app.use(/^\/api\/apc\/bookings\/[0-9a-f-]+\/proovia-label$/i, express.json({ limit: '8mb' }));
+
 // Middleware
 app.use(express.json());
 app.use(cors(corsOptions));

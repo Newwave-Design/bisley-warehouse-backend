@@ -17,7 +17,7 @@ import { attachPackaging } from '../../lib/pick-list-packaging.js';
 import { SGK_COLUMNS, sgkCsv, sgkDriverNotes, sgkItems, sgkRows, shopOrderNumber, sgkOrderNo, type SgkPiece, type SgkRow } from '../../lib/sgk.js';
 import { ensureDeliveryServiceColumns, setNextDay, setRoomOfChoice } from '../../lib/delivery-services.js';
 import { MAX_LABEL_PDF_BYTES, cleanFileName, cleanLabelUpload, deleteLabelFile, labelCountsByOrder, unassignedJobsByDay, labelFilePdf, labelFileZpl, labelJobsForDay, labelJobsForOrder, labelPagesByDay, saveLabelZpl, labelFilesByDay, looksLikePdf, saveLabelFile } from '../../lib/sgk-label-files.js';
-import { SgkMailError, batchFileName, batchesForDay, csvWeight, joinBatchCsvs, emailCsvToSgk, listDays, longDay, mailText, nextBatchNo, nextWorkingDay, resend, saveBatch, savedFile, sendCollectionForBatch } from '../../lib/sgk-mail.js';
+import { SgkMailError, batchFileName, batchesForDay, csvWeight, joinBatchCsvs, emailCsvToSgk, listDays, longDay, mailText, nextBatchNo, nextWorkingDay, resend, saveBatch, savedFile, sendCollectionForBatch, requestCollection, collectionAlreadyRequested } from '../../lib/sgk-mail.js';
 
 const router = express.Router();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -451,6 +451,36 @@ router.post('/email', authMiddleware, async (req: AuthRequest, res: Response) =>
     if (error instanceof SgkMailError) return res.status(error.status).json({ error: error.message });
     console.error('SGK email failed', error instanceof Error ? error.message : 'failed');
     if (!res.headersSent) res.status(500).json({ error: 'Could not email the list to SGK' });
+  }
+});
+
+/**
+ * POST /api/sgk/request-collection: { pickListIds, collectionOn, again? }. Emails SGK operations asking them to collect
+ * those orders on that day. Nothing on the orders changes. Orders already asked for that day need again: true.
+ */
+router.post('/request-collection', authMiddleware, async (req: AuthRequest, res: Response) => {
+  const pickListIds = ids(req.body?.pickListIds);
+  const collectionOn = String(req.body?.collectionOn || '').trim();
+  if (!pickListIds.length) return res.status(400).json({ error: 'Choose the orders SGK is to collect' });
+  if (!DAY.test(collectionOn) || collectionOn < stamp()) return res.status(400).json({ error: 'Choose a collection day that has not passed' });
+  try {
+    const consignments = await loadConsignments({ view: 'all', pickListIds });
+    if (!consignments.length) return res.status(404).json({ error: 'Those orders are not SGK orders' });
+    const orderNumbers = consignments.map((consignment) => consignment.orderNo).filter(Boolean);
+    const asked = await collectionAlreadyRequested(collectionOn, orderNumbers);
+    if (asked.length && req.body?.again !== true) {
+      return res.status(409).json({ error: `A collection on that day was already requested for ${asked.join(', ')}`, alreadyRequested: asked });
+    }
+    const weight = csvWeight(sgkCsv(exportRows(consignments)));
+    const { to } = await requestCollection({
+      by: actorName(req.user),
+      request: { date: stamp(), orders: consignments.length, kg: weight.kg, unweighed: weight.unweighed, collectionOn, kind: asked.length ? 'again' : 'new', orderNumbers },
+    });
+    return res.json({ to, orders: consignments.length, weightKg: weight.kg, collectionOn });
+  } catch (error) {
+    if (error instanceof SgkMailError) return res.status(error.status).json({ error: error.message });
+    console.error('SGK collection request failed', error instanceof Error ? error.message : 'failed');
+    return res.status(500).json({ error: 'Could not send the collection request' });
   }
 });
 

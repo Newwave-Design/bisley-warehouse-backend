@@ -25,6 +25,8 @@ import { sgkOrderNo } from '../../lib/sgk.js';
 import { sgkLabelsForBooking } from './sgk.js';
 import { isWhiteGlove, WHITE_GLOVE_MESSAGE } from '../../lib/delivery-services.js';
 import { ordersOnVans } from '../../lib/van-routes.js';
+import { cancelProoviaOrder, createProoviaOrder, fetchProoviaLabel, ProoviaError, prooviaConfigured, quoteProovia } from '../../lib/proovia.js';
+import { dropProoviaLabel, isManualProoviaRef, manualProoviaQuote, manualProoviaRef, PROOVIA_LABEL_LIMIT, prooviaLabelFormat, readProoviaLabel, saveProoviaLabel } from '../../lib/proovia-manual.js';
 
 function randomBatch(): string {
   return Math.random().toString(16).slice(2, 10).padEnd(8, '0');
@@ -49,9 +51,10 @@ async function dropReplacements(pickListId: string | undefined, waybill: string,
     });
   }
 }
-
+
 import { openCustomCourier } from '../../lib/custom-collections.js';
 const router = express.Router();
+const PROOVIA_RETURN_MESSAGE = 'A return on a Proovia delivery is arranged with Proovia, not booked here.';
 const QUOTE_URL = 'https://apc.hypaship.com/api/3.0/ServiceAvailability.json';
 const ORDER_URL = 'https://apc.hypaship.com/api/3.0/Orders.json';
 const APC_TIMEOUT_MS = 30_000;
@@ -159,7 +162,7 @@ function text(value: unknown, fallback = ''): string {
   return String(value);
 }
 
-async function deliveredCourier(pickListId: string): Promise<'APC' | 'DX' | 'SGK'> {
+async function deliveredCourier(pickListId: string): Promise<'APC' | 'DX' | 'SGK' | 'PROOVIA'> {
   const booked = await query(
     `SELECT courier FROM collection_bookings
       WHERE pick_list_id = $1 AND status <> 'cancelled'
@@ -169,7 +172,7 @@ async function deliveredCourier(pickListId: string): Promise<'APC' | 'DX' | 'SGK
     [pickListId]
   );
   const fromBooking = text(booked.rows[0]?.courier).toUpperCase();
-  if (fromBooking === 'DX' || fromBooking === 'APC' || fromBooking === 'SGK') return fromBooking;
+  if (fromBooking === 'DX' || fromBooking === 'APC' || fromBooking === 'SGK' || fromBooking === 'PROOVIA') return fromBooking;
   const list = await query(
     `SELECT shipping_method_name, selected_courier_code FROM pick_lists WHERE id = $1`,
     [pickListId]
@@ -257,7 +260,7 @@ router.post('/quote', authMiddleware, async (req: AuthRequest, res: Response) =>
   const agreedDate = returning ? agreedCollectionDate(req.body?.collectionDate) : '';
   const pickListId = text(req.body?.pickListId).trim();
   const askedCourier = text(req.body?.courier).trim().toUpperCase();
-  let courier: 'APC' | 'DX' | 'RM' | 'SGK' = askedCourier === 'DX' ? 'DX' : askedCourier === 'RM' ? 'RM' : askedCourier === 'SGK' ? 'SGK' : 'APC';
+  let courier: 'APC' | 'DX' | 'RM' | 'SGK' | 'PROOVIA' = askedCourier === 'DX' ? 'DX' : askedCourier === 'RM' ? 'RM' : askedCourier === 'SGK' ? 'SGK' : askedCourier === 'PROOVIA' ? 'PROOVIA' : 'APC';
   if (returning && /^[0-9a-f-]{36}$/i.test(pickListId)) courier = await deliveredCourier(pickListId);
   if (!returning && courier !== 'SGK' && /^[0-9a-f-]{36}$/i.test(pickListId) && (await isWhiteGlove(pickListId))) {
     return res.status(409).json({ error: WHITE_GLOVE_MESSAGE });
@@ -269,6 +272,28 @@ router.post('/quote', authMiddleware, async (req: AuthRequest, res: Response) =>
     return res.status(400).json({ error: 'Enter the collection date agreed with the customer. It has to be a collection day: a weekday that is not a bank holiday and has not passed.' });
   }
   if (courier === 'SGK') return res.status(400).json({ error: 'SGK has no quote. Queue the order for SGK collection.' });
+  if (courier === 'PROOVIA') {
+    if (returning) return res.status(409).json({ error: PROOVIA_RETURN_MESSAGE });
+    if (!prooviaConfigured()) return res.json({ ...manualProoviaQuote(), pieces: pieces.length, collectionPostcode, deliveryPostcode, courier });
+    try {
+      const quoted = await quoteProovia({
+        collectionPostcode,
+        deliveryPostcode,
+        pieces: pieces.map((piece) => ({
+          title: text(piece.reference),
+          weightKg: Number(piece.weightKg),
+          lengthCm: Number(piece.lengthCm),
+          widthCm: Number(piece.widthCm),
+          heightCm: Number(piece.heightCm),
+        })),
+      });
+      return res.json({ ...quoted, courier });
+    } catch (error) {
+      console.error('Proovia quote failed', error instanceof Error ? error.message : 'request failed');
+      if (error instanceof ProoviaError) return res.status(error.status).json({ error: error.message });
+      return res.status(502).json({ error: 'Could not reach Proovia' });
+    }
+  }
   if (courier === 'RM') {
     if (returning) return res.status(400).json({ error: 'A return is collected by the courier that delivered it.' });
     if (!royalMailConfigured()) return res.status(500).json({ error: 'Royal Mail is not connected. Add the Click & Drop API key.' });
@@ -787,7 +812,7 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
   const agreedDate = returning ? agreedCollectionDate(req.body?.collectionDate) : '';
   const pickListId = text(req.body?.pickListId).trim();
   const askedCourier = text(req.body?.courier).trim().toUpperCase();
-  let courier: 'APC' | 'DX' | 'RM' | 'SGK' = askedCourier === 'DX' ? 'DX' : askedCourier === 'RM' ? 'RM' : askedCourier === 'SGK' ? 'SGK' : 'APC';
+  let courier: 'APC' | 'DX' | 'RM' | 'SGK' | 'PROOVIA' = askedCourier === 'DX' ? 'DX' : askedCourier === 'RM' ? 'RM' : askedCourier === 'SGK' ? 'SGK' : askedCourier === 'PROOVIA' ? 'PROOVIA' : 'APC';
   if (returning && /^[0-9a-f-]{36}$/i.test(pickListId)) courier = await deliveredCourier(pickListId);
   if (!returning && courier !== 'SGK' && /^[0-9a-f-]{36}$/i.test(pickListId) && (await isWhiteGlove(pickListId))) {
     return res.status(409).json({ error: WHITE_GLOVE_MESSAGE });
@@ -800,6 +825,7 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
   if (process.env.WAREHOUSE_ENV === 'staging' && courier !== 'DX') {
     return res.status(409).json({ error: 'Staging can book DX on the UAT service only.' });
   }
+  if (courier === 'PROOVIA' && returning) return res.status(409).json({ error: PROOVIA_RETURN_MESSAGE });
   if (courier === 'SGK' && returning) {
     return res.status(409).json({ error: 'A return on an SGK delivery is arranged with SGK. Email operations@sgkdistribution.co.uk.' });
   }
@@ -992,6 +1018,75 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
         const message = error instanceof Error ? error.message : 'Royal Mail did not accept the parcel. Nothing was saved.';
         console.error('Royal Mail rejected the parcel', message);
         return res.status(502).json({ error: message });
+      }
+    } else if (courier === 'PROOVIA' && !prooviaConfigured()) {
+      // Booked on Proovia's own site. Recorded here so the label can be attached and printed.
+      const chosen = manualProoviaQuote().collectionDates.find((day) => day.date === text(req.body?.collectionDate).trim());
+      if (!chosen) return res.status(400).json({ error: 'Choose a Proovia collection day' });
+      waybill = manualProoviaRef();
+      orderNumber = waybill;
+      collectionDate = chosen.date;
+      savedPieces = pieces.map((piece, index) => ({
+        reference: (piece.sku || piece.title || 'Box').slice(0, 30),
+        trackingNumber: index === 0 ? waybill : '',
+        title: piece.title,
+        weightKg: piece.weightKg,
+        lengthCm: piece.lengthCm,
+        widthCm: piece.widthCm,
+        heightCm: piece.heightCm,
+      }));
+    } else if (courier === 'PROOVIA') {
+      try {
+        const booked = await createProoviaOrder({
+          reference,
+          serviceCode,
+          collectionDate: text(req.body?.collectionDate).trim(),
+          collection: {
+            name: COLLECTION.Contact.PersonName,
+            company: COLLECTION.CompanyName,
+            email: text(process.env.PROOVIA_EMAIL).trim(),
+            phone: WAREHOUSE_PHONE,
+            line1: COLLECTION.AddressLine1,
+            line2: COLLECTION.AddressLine2,
+            city: COLLECTION.City,
+            county: COLLECTION.County,
+            postcode: COLLECTION.PostalCode,
+          },
+          delivery: {
+            name: delivery.person,
+            company: text(list.shipping_address?.company).trim(),
+            email: delivery.email || text(process.env.PROOVIA_EMAIL).trim(),
+            phone: delivery.phone,
+            line1: delivery.line1,
+            line2: delivery.line2,
+            city: delivery.city,
+            county: delivery.county,
+            postcode: delivery.postcode,
+          },
+          pieces: pieces.map((piece) => ({
+            title: piece.title,
+            weightKg: Number(piece.weightKg),
+            lengthCm: Number(piece.lengthCm),
+            widthCm: Number(piece.widthCm),
+            heightCm: Number(piece.heightCm),
+          })),
+        });
+        waybill = booked.trackingNumber;
+        orderNumber = booked.trackingNumber;
+        collectionDate = booked.collectionDate;
+        savedPieces = pieces.map((piece, index) => ({
+          reference: (piece.sku || piece.title || 'Box').slice(0, 30),
+          trackingNumber: index === 0 ? booked.trackingNumber : '',
+          title: piece.title,
+          weightKg: piece.weightKg,
+          lengthCm: piece.lengthCm,
+          widthCm: piece.widthCm,
+          heightCm: piece.heightCm,
+        }));
+      } catch (error) {
+        const message = error instanceof ProoviaError ? error.message : 'Proovia did not answer. Check the Proovia account before booking this order again.';
+        console.error('Proovia booking failed', error instanceof Error ? error.message : 'request failed');
+        return res.status(error instanceof ProoviaError ? error.status : 502).json({ error: message });
       }
     } else if (courier === 'DX') {
       try {
@@ -1245,6 +1340,11 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
           });
         }
       }
+      if (courier === 'PROOVIA' && !isManualProoviaRef(waybill)) {
+        await cancelProoviaOrder(waybill).catch((cancelError) => {
+          console.error('Proovia cleanup failed', cancelError instanceof Error ? cancelError.message : 'cancel failed');
+        });
+      }
       console.error('Saving collection failed', error instanceof Error ? error.message : 'query failed');
       return res.status(500).json({ error: `${courier === 'RM' ? 'Royal Mail' : courier} created tracking ${waybill}, but it could not be saved here. Do not book it again.` });
     } finally {
@@ -1286,8 +1386,8 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
     }
     const lead = saved.find((row) => row?.id);
     if (lead?.id && courier !== 'SGK') {
-      warmLabel(lead.id, 'ZPL');
-      warmLabel(lead.id, 'PDF');
+      if (courier !== 'PROOVIA') warmLabel(lead.id, 'ZPL');
+      if (!isManualProoviaRef(waybill)) warmLabel(lead.id, 'PDF');
     }
     res.status(201).json({ booked: true, waybill, bookings: saved, replacement });
     if (!returning && courier !== 'SGK') {
@@ -1339,7 +1439,8 @@ router.get('/bookings', authMiddleware, async (_req: AuthRequest, res: Response)
     const result = await query(
       `SELECT id, pick_list_id, sku, courier, service_code, service_name, waybill,
               collection_postcode, delivery_postcode, delivery_summary, pieces, status, collection_date,
-              direction, outcome, created_at, sent_at, driver_notes
+              direction, outcome, created_at, sent_at, driver_notes, apc_order_number,
+              EXISTS (SELECT 1 FROM proovia_labels l WHERE l.order_ref = collection_bookings.apc_order_number) AS label_attached
        FROM collection_bookings
        WHERE status <> 'cancelled'
          AND COALESCE(direction, 'outbound') ${text(_req.query.direction).trim().toLowerCase() === 'return' ? '=' : '<>'} 'return'
@@ -1405,6 +1506,11 @@ async function loadBookingLabels(id: string, format: 'ZPL' | 'PDF'): Promise<Pri
     return sgkLabelsForBooking(id);
   }
   const waybill = text(booking.waybill).trim();
+  if (booking.courier === 'PROOVIA' && isManualProoviaRef(booking.apc_order_number)) {
+    const attached = await readProoviaLabel(text(booking.apc_order_number));
+    if (!attached) throw Object.assign(new Error('No Proovia label yet. Attach it on the desk: Picking, Proovia.'), { status: 409 });
+    return [{ trackingNumber: waybill, ...attached }];
+  }
   if (booking.courier === 'RM') {
     const orderId = Number(text(booking.apc_order_number));
     if (!Number.isFinite(orderId) || orderId <= 0) {
@@ -1430,6 +1536,9 @@ async function loadBookingLabels(id: string, format: 'ZPL' | 'PDF'): Promise<Pri
   }
   if (!waybill) {
     throw Object.assign(new Error('This booking has no tracking number yet.'), { status: 409 });
+  }
+  if (booking.courier === 'PROOVIA') {
+    return [{ trackingNumber: waybill, format: 'PDF', content: await fetchProoviaLabel(waybill) }];
   }
   if (booking.courier === 'DX') {
     if (!dxConfigured()) throw Object.assign(new Error('DX login is not configured'), { status: 500 });
@@ -1506,6 +1615,54 @@ router.post('/bookings/:id/label', authMiddleware, async (req: AuthRequest, res:
   }
 });
 
+/**
+ * The label for a Proovia collection booked by hand: { contentBase64, trackingNumber? }. PDF, PNG or JPG.
+ * server.ts gives this path a larger body limit.
+ */
+router.post('/bookings/:id/proovia-label', authMiddleware, async (req: AuthRequest, res: Response) => {
+  const id = text(req.params.id);
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return res.status(400).json({ error: 'Unknown booking' });
+  const bytes = Buffer.from(text(req.body?.contentBase64), 'base64');
+  if (!bytes.length) return res.status(400).json({ error: 'Choose the label file' });
+  if (bytes.length > PROOVIA_LABEL_LIMIT) return res.status(413).json({ error: 'That file is over 5 MB' });
+  const format = prooviaLabelFormat(bytes);
+  if (!format) return res.status(400).json({ error: 'The label has to be a PDF, PNG or JPG' });
+  const tracking = text(req.body?.trackingNumber).replace(/\s+/g, '').toUpperCase();
+  if (tracking && !/^PR[A-Z0-9]{4,30}$/.test(tracking)) return res.status(400).json({ error: 'A Proovia tracking number starts PR' });
+  try {
+    const found = await query('SELECT pick_list_id, waybill, apc_order_number, courier, status FROM collection_bookings WHERE id = $1', [id]);
+    const booking = found.rows[0] as { pick_list_id: string; waybill: string; apc_order_number: string; courier: string; status: string } | undefined;
+    if (!booking || booking.status === 'cancelled') return res.status(404).json({ error: 'Unknown booking' });
+    if (booking.courier !== 'PROOVIA' || !isManualProoviaRef(booking.apc_order_number)) {
+      return res.status(409).json({ error: 'Only a Proovia collection booked by hand takes an attached label' });
+    }
+    await saveProoviaLabel(booking.apc_order_number, bytes, format, actorName(req.user));
+    if (tracking && tracking !== booking.waybill) {
+      await query(
+        `UPDATE collection_bookings
+            SET waybill = $1::text,
+                pieces = CASE WHEN jsonb_typeof(pieces) = 'array' AND jsonb_array_length(pieces) > 0
+                  THEN jsonb_set(pieces, '{0,trackingNumber}', to_jsonb($1::text), true) ELSE pieces END,
+                updated_at = NOW()
+          WHERE pick_list_id = $2 AND apc_order_number = $3 AND status <> 'cancelled'`,
+        [tracking, booking.pick_list_id, booking.apc_order_number],
+      );
+      await query(
+        'UPDATE pick_lists SET tracking_number = $1, tracking_url = NULL, updated_at = NOW() WHERE id = $2 AND (tracking_number = $3 OR tracking_number IS NULL)',
+        [tracking, booking.pick_list_id, booking.waybill],
+      );
+      await rememberShipmentTracking(booking.pick_list_id).catch((error) => {
+        console.warn('Saving the Proovia tracking link failed', error instanceof Error ? error.message : 'failed');
+      });
+    }
+    labelReady.clear();
+    return res.json({ attached: true, format });
+  } catch (error) {
+    console.error('Attaching a Proovia label failed', error instanceof Error ? error.message : 'query failed');
+    return res.status(500).json({ error: 'Could not save the label' });
+  }
+});
+
 router.post('/bookings/:id/cancel', authMiddleware, async (req: AuthRequest, res: Response) => {
   const id = text(req.params.id);
   if (!/^[0-9a-f-]{36}$/i.test(id)) {
@@ -1568,12 +1725,16 @@ router.post('/bookings/:id/cancel', authMiddleware, async (req: AuthRequest, res
       );
       return res.json({ cancelled: true });
     }
-    if (booking.courier === 'DX') {
-      if (!dxConfigured()) return res.status(500).json({ error: 'DX login is not configured' });
+    if (booking.courier === 'DX' || booking.courier === 'PROOVIA') {
+      const proovia = booking.courier === 'PROOVIA';
+      if (!proovia && !dxConfigured()) return res.status(500).json({ error: 'DX login is not configured' });
       try {
-        await deleteDxConsignment(waybill, text(booking.apc_order_number) || 'F');
+        // A collection booked by hand is cancelled on Proovia's own site; only our record is removed.
+        if (proovia && isManualProoviaRef(booking.apc_order_number)) await dropProoviaLabel(text(booking.apc_order_number));
+        else if (proovia) await cancelProoviaOrder(waybill);
+        else await deleteDxConsignment(waybill, text(booking.apc_order_number) || 'F');
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'DX did not cancel the collection. It is still booked here.';
+        const message = error instanceof Error ? error.message : `${proovia ? 'Proovia' : 'DX'} did not cancel the collection. It is still booked here.`;
         return res.status(502).json({ error: message });
       }
       await dropReplacements(booking.pick_list_id, waybill);

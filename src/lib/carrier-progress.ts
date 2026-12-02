@@ -7,6 +7,7 @@
  * DX's tracking API only returns event code F00, including after delivery, so the
  * public tracking page is the source of the collection and delivery scans.
  */
+import { prooviaOnItsWay } from './proovia.js';
 
 export type ApcScan = {
   description: string;
@@ -123,6 +124,7 @@ export async function parcelOnItsWay(courier: string, waybill: string, postcode:
   try {
     if (name === 'APC') return apcOnTheWay(await apcScansFor(waybill));
     if (name === 'DX') return dxOnTheWay(await dxStatusesFor(waybill, postcode));
+    if (name === 'PROOVIA') return await prooviaOnItsWay(waybill);
   } catch (error) {
     console.warn(`[tracking] ${name} status was not read`, error instanceof Error ? error.message : 'failed');
   }

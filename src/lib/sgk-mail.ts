@@ -211,11 +211,14 @@ export type CollectionRequest = {
   /** The day SGK is asked to collect (YYYY-MM-DD). */
   collectionOn: string;
   kind: 'new' | 'more' | 'again';
+  /** Set when the collection is asked for on its own, with no CSV: the SGK order numbers to be collected. */
+  orderNumbers?: string[];
 };
 
 export function collectionSubject(input: CollectionRequest): string {
   const prefix = input.kind === 'more' ? 'Additional collection' : input.kind === 'again' ? 'Collection request, sent again' : 'Collection request';
-  return `${prefix}: ${input.orders} ${input.orders === 1 ? 'order' : 'orders'}, ${longDay(input.collectionOn)} ${COLLECTION_TIME}`;
+  const named = input.orderNumbers ? ` [${input.collectionOn}] ${input.orderNumbers.join(' ')}` : '';
+  return `${prefix}: ${input.orders} ${input.orders === 1 ? 'order' : 'orders'}, ${longDay(input.collectionOn)} ${COLLECTION_TIME}${named}`;
 }
 
 /** The collection request: address and contact, orders, preferred date and time, weight, vehicle. */
@@ -240,12 +243,39 @@ export function collectionText(input: CollectionRequest): string {
     `Total weight of the goods: ${weight}`,
     `Vehicle requirements: ${VEHICLE_REQUIREMENTS}`,
     '',
-    `The order list as a CSV has gone to ${SGK_OPERATIONS}.`,
+    input.orderNumbers ? `Order numbers: ${input.orderNumbers.join(', ')}` : `The order list as a CSV has gone to ${SGK_OPERATIONS}.`,
     '',
     'Reply to this email with any questions.',
     '',
     'Bisley Shop warehouse',
   ].join('\n');
+}
+
+/** A collection asked for on its own goes to SGK operations. Recorded in the mail log, sent or not. */
+export async function requestCollection(input: { request: CollectionRequest; by: string }): Promise<{ to: string }> {
+  await ensureSgkSendTables();
+  const to = sgkRecipient();
+  const subject = collectionSubject(input.request);
+  const entry = { date: input.request.date, sendId: null, kind: 'collection' as const, recipient: to, subject, by: input.by };
+  try {
+    const id = await sendResend({ to, subject, text: collectionText(input.request) });
+    await logMail({ ...entry, ok: true, providerId: id });
+    return { to };
+  } catch (error) {
+    await logMail({ ...entry, ok: false, error: error instanceof Error ? error.message : 'failed' });
+    throw error;
+  }
+}
+
+/** The order numbers already on a collection request for that day, so the same goods are not asked for twice by mistake. */
+export async function collectionAlreadyRequested(collectionOn: string, orderNumbers: string[]): Promise<string[]> {
+  await ensureSgkSendTables();
+  const found = await query(
+    `SELECT subject FROM sgk_mail_log WHERE ok AND kind = 'collection' AND subject LIKE $1`,
+    [`%[${collectionOn}]%`],
+  );
+  const asked = found.rows.map((row: { subject: string }) => row.subject).join(' ');
+  return orderNumbers.filter((number) => asked.includes(number));
 }
 
 /** Sends the collection request to SGK collections. */

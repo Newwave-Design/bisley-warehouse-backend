@@ -2,6 +2,7 @@ import { query } from '../db/index.js';
 import { fetchDxTrackingNumbers } from './dx-freight.js';
 import { saveShopTracking } from './medusa-fulfillment.js';
 import { rootMedusaOrderId } from './order-values.js';
+import { prooviaCustomerTracking } from './proovia.js';
 
 /**
  * Customer tracking for a shipped order.
@@ -93,6 +94,7 @@ function trackingFor(row: BookingRow, fetched: string[]): StoredTracking | null 
   const waybill = text(row.waybill);
   const numbers = fetched.length ? fetched : pieceNumbers(row.pieces);
   if (courier === 'APC') return apcCustomerTracking(waybill);
+  if (courier === 'PROOVIA') return prooviaCustomerTracking(waybill);
   if (courier === 'DX') return dxCustomerTracking(dxConsignment(waybill, numbers[0] || ''), text(row.delivery_postcode));
   return null;
 }
@@ -139,7 +141,7 @@ async function missingNumbers(row: BookingRow): Promise<string[]> {
 
 async function attachMedusaLabel(row: BookingRow, tracking: StoredTracking) {
   // The shop shipment for APC and DX is sent when the carrier scan says the parcel is on its way.
-  if (text(row.courier).toUpperCase() === 'APC' || text(row.courier).toUpperCase() === 'DX') return;
+  if (['APC', 'DX', 'PROOVIA'].includes(text(row.courier).toUpperCase())) return;
   if (row.is_sandbox || row.is_return || row.status !== 'DISPATCHED' || !row.medusa_fulfillment_id || !row.medusa_order_id) return;
   if (!row.medusa_order_id.startsWith('order_')) return;
   try {
@@ -165,7 +167,7 @@ export async function rememberShipmentTracking(pickListId?: string): Promise<{ f
      JOIN collection_bookings b ON b.pick_list_id = pl.id AND b.status <> 'cancelled' AND COALESCE(b.direction, 'outbound') <> 'return'
      WHERE NOT pl.is_archived
        AND pl.status <> 'CANCELLED'
-       AND b.courier IN ('APC', 'DX')
+       AND b.courier IN ('APC', 'DX', 'PROOVIA')
        ${onlyOne}
        AND (
          COALESCE(btrim(pl.tracking_url), '') = ''
