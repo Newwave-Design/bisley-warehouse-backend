@@ -5,6 +5,7 @@
  * Every change is recorded with a copy of the routes as they were, so it can be undone.
  * Calls and emails telling the customer the date are kept apart from the plan, so undoing a move never loses them.
  */
+import { shareReads, stepTimer } from './share-reads.js';
 import { getPool, query } from '../db/index.js';
 import { ensureDeliveryServiceColumns } from './delivery-services.js';
 import { cleanPostcode, driveFactor, driveMatrix, ensureDriveTimeTables, estimateDrive, geocodePostcodes, roadShape, type DriveMatrix, type DriveSource, type Place } from './drive-times.js';
@@ -667,7 +668,24 @@ export async function loadRoute(id: string): Promise<RouteView> {
 
 /** Orders that have not left, are not booked with a carrier and are not on a van. */
 export async function loadCandidates(filter: { all?: boolean; pickListIds?: string[] } = {}): Promise<Candidate[]> {
+  if (filter.pickListIds) return readCandidates(filter);
+  // The whole list is slow to read, so people asking at the same time share it. Each gets their own copy.
+  return (await sharedCandidates(filter.all ? 'all' : 'suggested')).map((candidate) => ({ ...candidate }));
+}
+
+const sharedCandidates = shareReads((key) => readCandidates({ all: key === 'all' }));
+
+async function readCandidates(filter: { all?: boolean; pickListIds?: string[] }): Promise<Candidate[]> {
   await ensureVanRoutes();
+  const timer = stepTimer('van candidates');
+  try {
+    return await candidatesFor(filter, timer);
+  } finally {
+    timer.end();
+  }
+}
+
+async function candidatesFor(filter: { all?: boolean; pickListIds?: string[] }, timer: ReturnType<typeof stepTimer>): Promise<Candidate[]> {
   const params: unknown[] = [OPEN_STATUSES];
   let only = '';
   if (filter.pickListIds) { params.push(filter.pickListIds); only = `AND pl.id = ANY($${params.length}::uuid[])`; }
@@ -684,9 +702,10 @@ export async function loadCandidates(filter: { all?: boolean; pickListIds?: stri
     params,
   );
   const ids = (found.rows as any[]).map((row) => row.id as string);
+  timer.step(`${ids.length} orders found`);
   const [drops, holdups] = await Promise.all([
-    dropsForOrders(ids),
-    loadHoldups(ids).catch((error) => {
+    dropsForOrders(ids).then((read) => { timer.step('order details'); return read; }),
+    loadHoldups(ids).then((read) => { timer.step('hold-ups'); return read; }).catch((error) => {
       console.warn('Van candidates: hold-ups not read:', error instanceof Error ? error.message : error);
       return {} as Record<string, Holdup>;
     }),
@@ -696,6 +715,7 @@ export async function loadCandidates(filter: { all?: boolean; pickListIds?: stri
   let list = [...drops.values()].filter((drop) => drop.items.length > 0);
   if (!filter.all && !filter.pickListIds) list = list.filter((drop) => drop.ranges.length > 0 || state.get(drop.pickListId!)?.noBox);
   const [places, depot] = await Promise.all([geocodePostcodes(list.map((drop) => drop.postcode)), depotPlace()]);
+  timer.step('postcodes');
   // Estimates only here: this list can be long, and a road time is fetched once an order is tried on a van.
   const minutes = new Map<string, number>();
   for (const drop of list) {
