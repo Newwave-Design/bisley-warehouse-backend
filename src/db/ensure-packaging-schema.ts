@@ -251,6 +251,11 @@ export async function ensurePackagingSchema() {
       ON collection_bookings (pick_list_id, sku, direction)
       WHERE status <> 'cancelled'`,
 
+    // A Proovia collection booked by hand: when it should arrive, and when a person said Proovia took it.
+    `ALTER TABLE collection_bookings ADD COLUMN IF NOT EXISTS delivery_date DATE`,
+    `ALTER TABLE collection_bookings ADD COLUMN IF NOT EXISTS collected_at TIMESTAMPTZ`,
+    `ALTER TABLE collection_bookings ADD COLUMN IF NOT EXISTS collected_by VARCHAR(160)`,
+
     // The label for a Proovia collection booked by hand, uploaded on the desk.
     `CREATE TABLE IF NOT EXISTS proovia_labels (
       order_ref VARCHAR(32) PRIMARY KEY,
