@@ -9,7 +9,7 @@ import {
   VanRouteError, addStops, cleanCustomStop, createRoute, deleteRoute, departRoute, labelsForRoute, labelsForStop, loadProofPhoto, markLabelsPrinted, ordersOnVans, recordOutcome, releaseDatedDeliveries, toTellCount, listChanges, loadCandidates, loadMap, loadRoute, loadRoutes, moveStop,
   plan, quote, recordContact, removeStop, reorderRoute, setRouteStatus, stopWithRoute, stopsToTell, undoChange, updateRoute, updateStop,
 } from '../../lib/van-routes.js';
-import { alongRoute, emailTrip, orderCards, planTrip, tripCsv } from '../../lib/van-trip.js';
+import { alongRoute, emailTrip, orderCards, orderWorth, planTrip, tripCsv } from '../../lib/van-trip.js';
 import { devAuthAllowed } from '../../lib/auth-config.js';
 import { dateEmail, sendDateEmail } from '../../lib/van-mail.js';
 import { sendDateRequest, sendRunSheet } from '../../lib/van-schedule.js';
@@ -114,6 +114,15 @@ router.post('/along', handle(async (req) => alongRoute({ destination: req.body?.
 
 /** POST /api/van-routes/cards: { pick_list_ids }. Flag and item pictures for the map's hover cards. */
 router.post('/cards', handle(async (req) => orderCards({ pick_list_ids: req.body?.pick_list_ids })));
+
+/**
+ * POST /api/van-routes/values: { pick_list_ids }. What each order is worth, for a signed-in warehouse user only.
+ * The shared internal token (the customer desk and the bot) is refused: order values are not shared outside the warehouse desk.
+ */
+router.post('/values', handle(async (req) => {
+  if (!req.user?.id || String(req.user.id) === '1') throw new VanRouteError(403, 'Order values are only shown on the warehouse desk.');
+  return orderWorth({ pick_list_ids: req.body?.pick_list_ids });
+}));
 
 /** POST /api/van-routes/trip: { pick_list_ids }. The shortest route round those orders, with time and miles. Changes nothing. */
 router.post('/trip', handle(async (req) => planTrip({ pick_list_ids: req.body?.pick_list_ids, day_hours: req.body?.day_hours, end: req.body?.end })));

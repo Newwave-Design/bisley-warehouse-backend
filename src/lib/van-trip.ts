@@ -4,6 +4,7 @@
  */
 import { query } from '../db/index.js';
 import { cleanPostcode, driveMatrix, geocodePostcodes, roadShape, straightLineKm, type LinePoint, type Place } from './drive-times.js';
+import { getOrderValues, rootMedusaOrderId } from './order-values.js';
 import { DEFAULT_SHIFT, LUTON, addLoads, bestOrder, clockTime, fitInVan, formatDuration, routeTiming, unloadMinutes } from './van-planner.js';
 import { VanRouteError, depotPlace, loadCandidates, type Candidate } from './van-routes.js';
 import { getDeliveryDues } from './delivery-due.js';
@@ -255,6 +256,23 @@ export interface OrderCard {
 }
 
 /** What the map shows when the pointer is over an order: its flag, and each item with its picture. */
+/**
+ * What each order is worth, ex VAT, for the warehouse desk only. `order` is the shop order, so parts of one order are
+ * counted once. It is never put in an email, a CSV, the driver's page or the customer's.
+ */
+export async function orderWorth(input: { pick_list_ids?: unknown }): Promise<{ values: Record<string, { net: number; order: string }> }> {
+  const ids = (Array.isArray(input.pick_list_ids) ? input.pick_list_ids : []).map(String).filter((id) => /^[0-9a-f-]{36}$/i.test(id)).slice(0, 1000);
+  const values: Record<string, { net: number; order: string }> = {};
+  if (!ids.length) return { values };
+  const rows = (await query(`SELECT id, medusa_order_id FROM pick_lists WHERE id = ANY($1::uuid[]) AND medusa_order_id IS NOT NULL`, [ids])).rows as { id: string; medusa_order_id: string }[];
+  const worth = await getOrderValues(rows.map((row) => row.medusa_order_id));
+  for (const row of rows) {
+    const value = worth[row.medusa_order_id];
+    if (value) values[row.id] = { net: Math.max(0, value.net - (value.gross ? value.refunded * (value.net / value.gross) : 0)), order: rootMedusaOrderId(row.medusa_order_id) };
+  }
+  return { values };
+}
+
 export async function orderCards(input: { pick_list_ids?: unknown }): Promise<{ cards: Record<string, OrderCard> }> {
   const ids = (Array.isArray(input.pick_list_ids) ? input.pick_list_ids : []).map(String).filter((id) => /^[0-9a-f-]{36}$/i.test(id)).slice(0, 1000);
   const cards: Record<string, OrderCard> = {};

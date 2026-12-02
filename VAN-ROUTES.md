@@ -177,3 +177,7 @@ A run is only a plan until its booking is confirmed (`POST /:id/lock`, status `L
 - Planning (`PLANNED`): drops, dates and van can change freely. Nothing goes to customers or the shop.
 - Once the run has a collection date its orders can be picked on the scanner and queued for collection.
 - Confirmed (`LOCKED`): needs a collection date and at least one drop. Only now can customers be emailed their day and the van be marked as left, which ships the orders and tells the shop. A planned run answers `depart` with "Confirm the booking first."
+
+## Order values
+
+`POST /api/van-routes/values` `{ pick_list_ids }` returns what each order is worth ex VAT (less refunds), with the shop order it belongs to so split parts count once. It answers a signed-in warehouse user only and refuses the shared internal token, so the customer desk and the bot never see it. The desk totals it on each run and on Plan route. It is not in any email, CSV, label, driver page or tracking page.
