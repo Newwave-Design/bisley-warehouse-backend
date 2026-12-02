@@ -201,7 +201,9 @@ router.get('/pick', authMiddleware, async (_req: AuthRequest, res: Response) => 
       // A run with no collection day yet is not ready to pick.
       ...vans.filter((stop) => stop.date && !onBooking.has(stop.pickListId)).map(({ pickListId, date, run, drop }) => ({ pickListId, date, run, drop, confirmed: false })),
     ];
-    return res.json({ orders });
+    // On a run with no collection day: not to be picked or booked anywhere yet.
+    const held = vans.filter((stop) => !stop.date && !onBooking.has(stop.pickListId)).map((stop) => stop.pickListId);
+    return res.json({ orders, held });
   } catch (error) {
     return fail(res, 'load the MP pick list', error);
   }

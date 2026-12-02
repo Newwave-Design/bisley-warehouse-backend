@@ -123,6 +123,15 @@ export function ensureVanRoutes(): Promise<void> {
       await query(`ALTER TABLE van_routes ADD COLUMN IF NOT EXISTS schedule_load_key TEXT`);
       await query(`ALTER TABLE van_routes ADD COLUMN IF NOT EXISTS run_sheet_sent_at TIMESTAMPTZ`);
       await query(`ALTER TABLE van_routes ADD COLUMN IF NOT EXISTS driver_token_hash TEXT`);
+      await query(`ALTER TABLE van_routes ADD COLUMN IF NOT EXISTS schedule_chased_at TIMESTAMPTZ`);
+      // Who took the goods in, and the driver's photo. Kept apart from the stop so the photo is only read when asked for.
+      await query(`CREATE TABLE IF NOT EXISTS van_stop_proof (
+        stop_id UUID PRIMARY KEY,
+        received_by TEXT,
+        photo BYTEA,
+        photo_type TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`);
       // One row per email sent to a customer about their delivery, so none is sent twice.
       await query(`CREATE TABLE IF NOT EXISTS van_customer_updates (
         pick_list_id UUID NOT NULL,
@@ -179,8 +188,8 @@ export interface ContactEntry {
 }
 
 export interface StopContact {
-  /** not_told: nobody has given the customer a date. told / confirmed: they have this route's date. retell: they were given a different date. */
-  status: 'not_told' | 'told' | 'confirmed' | 'retell';
+  /** not_told: nobody has given the customer a date. told / confirmed: they have this route's date. retell: they were given a different date. cannot: they said this date does not suit, so the drop needs moving. */
+  status: 'not_told' | 'told' | 'confirmed' | 'retell' | 'cannot';
   toldDate: string | null;
   log: ContactEntry[];
 }
@@ -225,6 +234,8 @@ export interface StopView extends Drop {
   /** Set once the van is out: delivered, or failed (brought back). */
   outcome: 'delivered' | 'failed' | null;
   outcomeNote: string;
+  /** What the driver recorded at the door. */
+  proof: { receivedBy: string; photo: boolean } | null;
   /** The labels last printed for this stop. `stale` when the day, the van or the number of pieces has changed since: reprint. Null when none were printed. */
   label: { printedAt: string; day: string; van: string; stale: boolean } | null;
   notes: string;
@@ -547,9 +558,11 @@ export function deliveryDay(stop: { mpDelivery?: string | null }, routeDate: str
   return stop.mpDelivery && stop.mpDelivery > routeDate ? stop.mpDelivery : routeDate;
 }
 
-function contactState(log: ContactEntry[], routeDate: string): StopContact {
-  const told = [...log].reverse().find((entry) => entry.outcome === 'told' || entry.outcome === 'confirmed');
+export function contactState(log: ContactEntry[], routeDate: string): StopContact {
+  const told = [...log].reverse().find((entry) => entry.outcome === 'told' || entry.outcome === 'confirmed' || entry.outcome === 'cannot_do');
   if (!told) return { status: 'not_told', toldDate: null, log };
+  // They said no to this day. Once the drop is on another day, they need telling that one.
+  if (told.outcome === 'cannot_do') return { status: !told.toldDate || told.toldDate === routeDate ? 'cannot' : 'not_told', toldDate: told.toldDate, log };
   if (told.toldDate !== routeDate) return { status: 'retell', toldDate: told.toldDate, log };
   return { status: told.outcome === 'confirmed' ? 'confirmed' : 'told', toldDate: told.toldDate, log };
 }
@@ -580,6 +593,9 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
   const printed = new Map<string, any>();
   const labelRows = await query(`SELECT stop_id, printed_at, to_char(route_date, 'YYYY-MM-DD') AS date, route_name, pieces FROM van_stop_labels WHERE stop_id = ANY($1::uuid[])`, [(stops.rows as any[]).map((row) => row.id)]);
   for (const labelRow of labelRows.rows as any[]) printed.set(labelRow.stop_id, labelRow);
+  const proofs = new Map<string, { receivedBy: string; photo: boolean }>();
+  const proofRows = await query(`SELECT stop_id, received_by, photo IS NOT NULL AS has_photo FROM van_stop_proof WHERE stop_id = ANY($1::uuid[])`, [(stops.rows as any[]).map((row) => row.id)]);
+  for (const proofRow of proofRows.rows as any[]) proofs.set(proofRow.stop_id, { receivedBy: text(proofRow.received_by), photo: !!proofRow.has_photo });
   const dropOf = (row: any): Drop => (row.pick_list_id ? drops.get(row.pick_list_id) : null) || (row.custom ? dropForCustom(row.custom) : {
     pickListId: row.pick_list_id, pickListNumber: '', orderStatus: 'MISSING', customerName: 'Order no longer exists', email: '', phone: '',
     addressLines: [], postcode: '', roomOfChoice: false, items: [], load: loadOf([]), ranges: [], bookedWith: null,
@@ -628,6 +644,7 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
       if (label?.stale && !stop.outcome) warnings.push(`Its labels say ${label.day}, ${label.van}${Number(was.pieces) !== drop.load.pieces ? `, ${was.pieces} pieces` : ''}. Print them again`);
       if (stop.outcome === 'failed') warnings.push(`Not delivered${stop.outcome_note ? `: ${text(stop.outcome_note)}` : ''}. The order is still marked shipped`);
       if (drop.load.unknownPieces) warnings.push(`${drop.load.unknownPieces} item${drop.load.unknownPieces === 1 ? ' has' : 's have'} no weight or size on file, so a heavy item was assumed`);
+      if (contact.status === 'cannot') warnings.push('The customer cannot do this day. Move the drop to another run, or agree a day and record it');
       if (contact.status === 'retell') warnings.push(`Customer was told ${longDate(contact.toldDate || '')}, and delivery is now ${longDate(deliveryDay({ mpDelivery }, date))}`);
       return {
         ...drop,
@@ -642,6 +659,7 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
         unpackaged: stop.unpackaged !== false,
         outcome: stop.outcome === 'delivered' || stop.outcome === 'failed' ? stop.outcome : null,
         outcomeNote: text(stop.outcome_note),
+        proof: proofs.get(stop.id) || null,
         label,
         notes: text(stop.notes),
         warnings,
@@ -666,7 +684,7 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
     const fit = fitInVan(van, load);
     const warnings = [...fit.reasons];
     if (timing.overMinutes > 0) warnings.push(`The day is ${Math.round(timing.overMinutes)} minutes over its ${Math.round(shift.shiftMinutes / 60 * 10) / 10} hours of driving and unloading`);
-    const notTold = stopViews.filter((stop) => stop.contact.status === 'not_told' || stop.contact.status === 'retell').length;
+    const notTold = stopViews.filter((stop) => stop.contact.status === 'not_told' || stop.contact.status === 'retell' || stop.contact.status === 'cannot').length;
     views.push({
       id: row.id,
       date,
@@ -1699,7 +1717,7 @@ export async function recordContact(stopId: string, input: { method?: unknown; o
   const gaveDate = outcome === 'told' || outcome === 'confirmed';
   await query(
     `INSERT INTO van_stop_contacts (stop_id, pick_list_id, method, outcome, told_date, note, by_name) VALUES ($1, $2, $3, $4, $5::date, $6, $7)`,
-    [stopId, stop.pickListId, method, outcome, gaveDate ? deliveryDay(stop, route.date) : null, text(input.note) || null, actor],
+    [stopId, stop.pickListId, method, outcome, gaveDate || outcome === 'cannot_do' ? deliveryDay(stop, route.date) : null, text(input.note) || null, actor],
   );
   if (stop.pickListId && gaveDate) {
     await noteOnOrders([stop.pickListId], actor, `Customer ${outcome === 'confirmed' ? 'confirmed' : 'told'} van delivery on ${longDate(deliveryDay(stop, route.date))} (${method})`);
@@ -1712,7 +1730,7 @@ export async function stopsToTell(from?: string): Promise<{ route: Pick<RouteVie
   const routes = await loadRoutes({ from: from || isoDate(new Date()) });
   // A van that has left is past telling anyone.
   return routes.filter((route) => route.status === 'PLANNED' || route.status === 'LOCKED').flatMap((route) => route.stops
-    .filter((stop) => stop.contact.status === 'not_told' || stop.contact.status === 'retell')
+    .filter((stop) => stop.contact.status === 'not_told' || stop.contact.status === 'retell' || stop.contact.status === 'cannot')
     .map((stop) => ({ route: { id: route.id, date: route.date, name: route.name, status: route.status }, stop })));
 }
 
@@ -1782,7 +1800,41 @@ export async function recordOutcome(stopId: string, input: { outcome?: unknown; 
   }
   // Delivered with no date ever saved: the shop can be told now.
   if (stop.pickListId && value === 'delivered') await releaseDatedDeliveries([stop.pickListId]);
-  return stopWithRoute(stopId);
+  if (!value) await query(`DELETE FROM van_stop_proof WHERE stop_id = $1`, [stopId]);
+  const after = await stopWithRoute(stopId);
+  // The customer hears it is delivered, and the next one that the driver is coming, whoever marked the drop.
+  if (value) {
+    if (value === 'delivered' && stop.pickListId) await sendCustomerUpdate(stop.pickListId, 'delivered', route.id);
+    const next = after.route.stops.find((entry) => !entry.outcome);
+    if (next?.pickListId && (after.route.deliveryDate || after.route.date) === ukToday()) {
+      const driver = after.route.driverName && after.route.driverPhone ? { name: after.route.driverName, phone: after.route.driverPhone } : undefined;
+      await sendCustomerUpdate(next.pickListId, 'next', route.id, { driver });
+    }
+  }
+  return after;
+}
+
+/** What the driver recorded at the door: who took it in, and a photo (a data: URL of a JPEG or PNG, at most about 1.5 MB). */
+export async function saveProof(stopId: string, receivedBy: string, photoDataUrl: string): Promise<void> {
+  const name = receivedBy.replace(/\s+/g, ' ').trim().slice(0, 120);
+  const match = photoDataUrl.match(/^data:(image\/(?:jpeg|png));base64,([A-Za-z0-9+/=]+)$/);
+  const photo = match ? Buffer.from(match[2], 'base64') : null;
+  if (photo && photo.length > 1_500_000) throw new VanRouteError(413, 'That photo is too large.');
+  if (!name && !photo) return;
+  await query(
+    `INSERT INTO van_stop_proof (stop_id, received_by, photo, photo_type) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (stop_id) DO UPDATE SET received_by = COALESCE(NULLIF(EXCLUDED.received_by, ''), van_stop_proof.received_by),
+       photo = COALESCE(EXCLUDED.photo, van_stop_proof.photo), photo_type = COALESCE(EXCLUDED.photo_type, van_stop_proof.photo_type)`,
+    [stopId, name, photo, photo ? match![1] : null],
+  );
+}
+
+export async function loadProofPhoto(stopId: string): Promise<{ type: string; base64: string }> {
+  if (!/^[0-9a-f-]{36}$/i.test(stopId)) throw new VanRouteError(404, 'There is no photo for that drop.');
+  const found = await query(`SELECT photo, photo_type FROM van_stop_proof WHERE stop_id = $1 AND photo IS NOT NULL`, [stopId]);
+  const row = found.rows[0] as { photo: Buffer; photo_type: string } | undefined;
+  if (!row) throw new VanRouteError(404, 'There is no photo for that drop.');
+  return { type: row.photo_type || 'image/jpeg', base64: row.photo.toString('base64') };
 }
 
 /**
@@ -1936,7 +1988,7 @@ export async function toTellCount(): Promise<number> {
   const contacts = await contactsFor((result.rows as any[]).map((row) => row.id));
   return (result.rows as any[]).filter((row) => {
     const { status } = contactState(contacts.get(row.id) || [], deliveryDay({ mpDelivery: row.mp_delivery }, row.date));
-    return status === 'not_told' || status === 'retell';
+    return status === 'not_told' || status === 'retell' || status === 'cannot';
   }).length;
 }
 

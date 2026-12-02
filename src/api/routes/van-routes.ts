@@ -6,7 +6,7 @@ import express, { Response } from 'express';
 import { authMiddleware, AuthRequest } from '../../middleware/auth.js';
 import { actorName } from '../../lib/pick-list-events.js';
 import {
-  VanRouteError, addStops, cleanCustomStop, createRoute, deleteRoute, departRoute, labelsForRoute, labelsForStop, markLabelsPrinted, ordersOnVans, recordOutcome, releaseDatedDeliveries, toTellCount, listChanges, loadCandidates, loadMap, loadRoute, loadRoutes, moveStop,
+  VanRouteError, addStops, cleanCustomStop, createRoute, deleteRoute, departRoute, labelsForRoute, labelsForStop, loadProofPhoto, markLabelsPrinted, ordersOnVans, recordOutcome, releaseDatedDeliveries, toTellCount, listChanges, loadCandidates, loadMap, loadRoute, loadRoutes, moveStop,
   plan, quote, recordContact, removeStop, reorderRoute, setRouteStatus, stopWithRoute, stopsToTell, undoChange, updateRoute, updateStop,
 } from '../../lib/van-routes.js';
 import { alongRoute, emailTrip, orderCards, planTrip, tripCsv } from '../../lib/van-trip.js';
@@ -152,6 +152,9 @@ router.get('/stops/:id/labels', handle(async (req) => ({ stops: [await labelsFor
 /** POST /api/van-routes/labels/printed: { stop_ids }. Records what was printed, so a later change of day or van asks for a reprint. */
 router.post('/labels/printed', handle(async (req) => ({ recorded: await markLabelsPrinted(list(req.body?.stop_ids), actor(req)) })));
 
+/** GET /api/van-routes/stops/:id/proof: the driver's photo at the door, as { type, base64 }. */
+router.get('/stops/:id/proof', handle(async (req) => loadProofPhoto(req.params.id)));
+
 /** POST /api/van-routes/stops/:id/outcome: delivered, failed or clear, once the van has left. */
 router.post('/stops/:id/outcome', handle(async (req) => recordOutcome(req.params.id, { outcome: req.body?.outcome, note: req.body?.note }, actor(req))));
 
@@ -239,6 +242,16 @@ for (const [path, status] of [['lock', 'LOCKED'], ['unlock', 'PLANNED']] as cons
 
 /** POST /api/van-routes/:id/depart: the van has left. Its orders ship and stock leaves. Cannot be undone. `force` ships unpicked orders too. */
 router.post('/:id/depart', handle(async (req) => {
+  // Drops the driver could not take come off the run first, and go back to waiting for a van.
+  const behind = [...new Set(list(req.body?.left_behind))];
+  if (behind.length) {
+    const route = await loadRoute(req.params.id);
+    if (route.status === 'OUT' || route.status === 'DONE') throw new VanRouteError(409, `${route.name} has already left.`);
+    const mine = new Set(route.stops.map((stop) => stop.id));
+    if (behind.some((id) => !mine.has(id))) throw new VanRouteError(400, 'left_behind names a drop that is not on this run.');
+    if (behind.length >= route.stops.length) throw new VanRouteError(409, 'Every drop is marked as left behind, so the van has nothing to take.');
+    for (const id of behind) await removeStop(id, actor(req));
+  }
   const result = await departRoute(req.params.id, { force: Boolean(req.body?.force) }, actor(req), String(req.user?.id || ''));
   return { ...result, route: await loadRoute(req.params.id) };
 }));

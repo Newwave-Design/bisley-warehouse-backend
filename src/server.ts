@@ -6,7 +6,7 @@
 import 'dotenv/config';
 import { loadTracking, replyToTracking, trackingPage } from './lib/mp-tracking.js';
 import { answerRun, showRun } from './lib/van-driver.js';
-import { answerDateRequest, showDateRequest } from './lib/van-schedule.js';
+import { answerDateRequest, chaseMpDates, showDateRequest } from './lib/van-schedule.js';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -146,7 +146,8 @@ app.all('/track/:token', async (req, res) => {
 });
 
 // The driver's page for a run: every drop, with delivered and not delivered buttons. Public: the long link is the key.
-app.use('/run', express.urlencoded({ extended: false, limit: '4kb' }));
+// Room for the driver's photo, already made small on the phone.
+app.use('/run', express.urlencoded({ extended: false, limit: '3mb' }));
 app.all('/run/:token', async (req, res) => {
   res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex' });
   try {
@@ -396,6 +397,16 @@ async function start() {
       };
       setInterval(() => { void runSmartSuiteSync(); }, THREE_HOURS);
       console.log('✓ SmartSuite packaging sync scheduled (every 3h)');
+    }
+
+    // MP is reminded once about a run whose dates they have not chosen after two days. Checked hourly, sent in the working day.
+    if (liveJobs) {
+      setInterval(() => {
+        const hour = Number(new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hour12: false, timeZone: 'Europe/London' }).format(new Date()));
+        if (hour < 9 || hour >= 16) return;
+        void chaseMpDates().then((sent) => { if (sent) console.log(`[scheduler] Reminded MP about ${sent} run(s)`); }).catch((err) => console.warn('[scheduler] MP reminder error:', err));
+      }, 60 * 60 * 1000);
+      console.log('✓ MP date reminders scheduled (hourly check)');
     }
 
     // Safety net for custom parts: a new custom order, a late payment or a stock change is picked up within 15 minutes

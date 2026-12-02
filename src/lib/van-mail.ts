@@ -4,6 +4,7 @@
  */
 import { VanRouteError, deliveryDay, longDate, type RouteView, type StopView } from './van-routes.js';
 import { clockTime, parseClock } from './van-planner.js';
+import { sendVanEmail } from './van-post.js';
 
 /** An hour and a half either side of the planned arrival, as on the tracking page: 10:40 is "between 09:10 and 12:10". */
 export function arrivalWindow(arrive: string | null | undefined, leaves?: string | null): string {
@@ -42,25 +43,11 @@ export function dateEmail(stop: StopView, route: RouteView): { subject: string; 
 }
 
 export async function sendDateEmail(stop: StopView, route: RouteView, override?: { subject?: string; text?: string }): Promise<{ to: string; subject: string }> {
-  const key = String(process.env.RESEND_API_KEY || '').trim();
-  if (!key) throw new VanRouteError(503, 'The warehouse has no RESEND_API_KEY, so it cannot send email.');
-  const from = String(process.env.VAN_EMAIL_FROM || process.env.RESEND_FROM_CONTACT || '').trim();
-  if (!from) throw new VanRouteError(503, 'No sender is set for delivery date emails. Add VAN_EMAIL_FROM (an address on a domain verified in Resend) to the warehouse service.');
-  const test = String(process.env.VAN_EMAIL_TEST_TO || '').trim();
-  if (process.env.WAREHOUSE_ENV === 'staging' && !test) throw new VanRouteError(409, 'Staging does not email customers. Set VAN_EMAIL_TEST_TO to a test address to try it.');
-  const to = test || stop.email;
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) throw new VanRouteError(409, 'This stop has no email address. Call the customer instead.');
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(stop.email)) throw new VanRouteError(409, 'This stop has no email address. Call the customer instead.');
   if (!route.date) throw new VanRouteError(409, 'This run has no date to tell the customer yet.');
   const draft = dateEmail(stop, route);
   const subject = String(override?.subject || '').trim() || draft.subject;
   const text = String(override?.text || '').trim() || draft.text;
-  const replyTo = String(process.env.VAN_EMAIL_REPLY_TO || '').trim();
-  const response = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ from, to: [to], subject, text, ...(replyTo ? { reply_to: replyTo } : {}) }),
-    signal: AbortSignal.timeout(20000),
-  });
-  if (!response.ok) throw new VanRouteError(502, `The email could not be sent (${response.status}): ${(await response.text()).slice(0, 200)}`);
+  const to = await sendVanEmail(stop.email, subject, text);
   return { to, subject };
 }

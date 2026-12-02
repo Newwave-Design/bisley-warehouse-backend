@@ -71,7 +71,7 @@ export function runSheetEmail(route: Pick<RouteView, 'name' | 'date' | 'delivery
   };
 }
 
-export async function sendDateRequest(routeId: string, actor: string): Promise<{ to: string }> {
+export async function sendDateRequest(routeId: string, actor: string, reminder = false): Promise<{ to: string }> {
   const route = await loadRoute(routeId);
   if (route.status !== 'PLANNED') throw new VanRouteError(409, `${route.name} is locked or has left, so its dates cannot be changed by link.`);
   if (!route.stops.length) throw new VanRouteError(409, 'Put the orders on the run first, so MP can see what it is.');
@@ -79,14 +79,35 @@ export async function sendDateRequest(routeId: string, actor: string): Promise<{
   if (!base) throw new VanRouteError(503, 'No web address is set for the link. Add MP_TRACKING_BASE_URL to the warehouse service.');
   const token = randomBytes(24).toString('base64url');
   const email = requestEmail(route, `${base}/schedule/${token}`);
-  const to = await sendVanEmail(mpAddress(), email.subject, email.text);
+  const to = await sendVanEmail(mpAddress(), reminder ? `Reminder: ${email.subject}` : email.subject, email.text);
   // Saved only once sent, so a failed send leaves an earlier link working.
   await query(
     `UPDATE van_routes SET schedule_token_hash = $2, schedule_sent_at = NOW(), schedule_sent_to = $3, schedule_answered_at = NULL, schedule_load_key = $4 WHERE id = $1`,
     [routeId, hashOf(token), to, loadKey(route.stops)],
   );
-  await createNotification('van_dates', `Asked MP for dates: ${route.name}`, `Emailed ${to} (${actor})`, { link: '/van-routes' });
+  if (reminder) await query(`UPDATE van_routes SET schedule_chased_at = NOW() WHERE id = $1`, [routeId]);
+  await createNotification('van_dates', `${reminder ? 'Reminded MP about dates' : 'Asked MP for dates'}: ${route.name}`, `Emailed ${to} (${actor})`, { link: '/van-routes' });
   return { to };
+}
+
+/** One reminder, on a working day, to MP for each run they were asked about two days ago and have not answered. */
+export async function chaseMpDates(): Promise<number> {
+  if (!isWorkingIsoDay(ukToday())) return 0;
+  const waiting = await query(
+    `SELECT id FROM van_routes WHERE status = 'PLANNED' AND schedule_sent_at IS NOT NULL AND schedule_answered_at IS NULL AND schedule_chased_at IS NULL
+        AND schedule_sent_at < NOW() - INTERVAL '2 days' AND schedule_sent_at > NOW() - INTERVAL '${MP_LINK_DAYS} days'
+        AND EXISTS (SELECT 1 FROM van_route_stops s WHERE s.route_id = van_routes.id)`,
+  );
+  let sent = 0;
+  for (const row of waiting.rows as { id: string }[]) {
+    try {
+      await sendDateRequest(row.id, 'automatic reminder', true);
+      sent += 1;
+    } catch (error) {
+      console.warn('MP reminder not sent', error instanceof Error ? error.message : 'failed');
+    }
+  }
+  return sent;
 }
 
 /** Emails MP the run in full. `actor` is empty when it follows MP choosing the dates. */

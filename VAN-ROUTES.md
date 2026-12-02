@@ -110,7 +110,6 @@ The customer desk has its own screen for the customer side (Van deliveries: who 
 - A failed drop stays marked shipped. It can be carried over to another van; bringing it back into stock instead is done by hand.
 - Nothing can be added to a van once it is out.
 - The labels have not been printed on a real printer yet: check the layout on the medium printer before relying on it.
-- No delivery proof (photo or signature) and no tracking link for the customer.
 - No time windows per customer: arrival times are where the stop falls in the run.
 - Returns are not collected by the van.
 
@@ -133,7 +132,7 @@ A run can be created without `date`. It is named "Pending N", listed first, and 
 
 While a run is pending its orders keep their own delivery day and are not on the scanner's Pick MP list: they appear there once the run has a collection date. On the scanner a van-run order is picked and then queued for collection, with no courier or dates to choose; it stays on its run. It cannot be booked with MP, marked as left, or have labels marked printed, and its customers cannot be told a date. Quotes and planning skip it unless it is named.
 
-`POST /api/van-routes/:id/request-dates` emails MP (`MP_BOOKING_EMAIL`, default Mpservicesltd2020@gmail.com) the postcodes, pieces and weights with a link to `/schedule/<token>`. It needs a PLANNED run with stops, `RESEND_API_KEY`, `VAN_EMAIL_FROM` (or `RESEND_FROM_CONTACT`) and a web address (`MP_TRACKING_BASE_URL` or the Railway domain). Staging sends only to `VAN_EMAIL_TEST_TO`.
+`POST /api/van-routes/:id/request-dates` emails MP (`MP_BOOKING_EMAIL`, default Mpservicesltd2020@gmail.com) the postcodes, pieces and weights with a link to `/schedule/<token>`. It needs a PLANNED run with stops, `RESEND_API_KEY` and a web address (`MP_TRACKING_BASE_URL` or the Railway domain). Staging sends only to `VAN_EMAIL_TEST_TO`. If MP has not chosen dates two days later, one reminder is sent (on a working day, 09:00 to 16:00).
 
 The link needs no sign-in and works for 14 days while the run is PLANNED, so MP can come back and change the dates. A newer email replaces it. Collection must be a working day from tomorrow on (no weekend or bank holiday); delivery cannot be before collection or on a Sunday. The dates MP chooses apply straight away and raise a desk notification, which says to tell customers again when a told date has moved. Only a hash of the token is stored.
 
@@ -143,13 +142,21 @@ A route reads back with `datesAsked` (`at`, `to`, `answeredAt`, `expired`), `mpL
 
 `POST /api/van-routes/:id/run-sheet` emails MP every drop in order: name, address, phone, items, pieces and notes, with the driver's link `/run/<token>`. It needs a collection date and at least one drop. It is also sent when MP chooses dates.
 
-The driver's page needs no sign-in. It lists the drops, and once the run is marked as left it has Delivered, Not delivered (with a reason) and Undo for each. Not delivered raises a desk warning. The link for a run never changes and stops working three days after the run is done.
+The driver's page needs no sign-in. It lists the drops, and once the run is marked as left it has Delivered, Not delivered (with a reason) and Undo for each. Not delivered raises a desk warning. Delivered takes who received it and a photo (kept in `van_stop_proof`; a stop reads back with `proof`, and `GET /api/van-routes/stops/:id/proof` returns the photo). The link for a run never changes and stops working three days after the run is done.
 
 ## What the customer gets
 
-- The tracking page (`/track/<token>`) asks "Will someone be in?" until the day passes or the drop is made. The answer goes on the stop's contact log (method `link`) and raises a desk notification, a warning when the day does not suit. An answer is dropped when the day changes.
+- The tracking page (`/track/<token>`) asks "Will someone be in?" until the day passes or the drop is made. The answer goes on the stop's contact log (method `link`) and raises a desk notification, a warning when the day does not suit. A customer who cannot do the day has contact status `cannot`, counts as still to tell, and puts a warning on the run until the drop is moved or another day is recorded. An answer is dropped when the day changes.
 - The driver's name and mobile show on the tracking page on the delivery day only, and not once the drop has an outcome.
-- Emails, each sent once (table `van_customer_updates`): the delivery day changed after they were told; the driver's previous drop is done, on the delivery day; delivered. The last two come from the driver's link only.
+- Emails, each sent once (table `van_customer_updates`): the delivery day changed after they were told; the driver's previous drop is done, on the delivery day; delivered. The last two are sent however the drop is marked: the driver's link, the desk or the bot.
+
+## Emails
+
+All van emails (to customers and to MP) go through Resend with the shop's `RESEND_API_KEY`, from `Bisley Shop <deliveries@bisleydirect.co.uk>`. `VAN_EMAIL_FROM` overrides the sender. If Resend refuses a sender (403 or 422) the next is tried, ending with an address the service already sends from (`RESEND_FROM_CONTACT`, `SGK_EMAIL_FROM`). Replies go to orders@bisleydirect.co.uk (`VAN_EMAIL_REPLY_TO`).
+
+## Part loads
+
+`POST /api/van-routes/:id/depart` takes `left_behind`, a list of stop ids the driver could not take. They come off the run and go back to waiting before the rest ship. It is refused when it names every drop.
 
 ## When the shop is told
 

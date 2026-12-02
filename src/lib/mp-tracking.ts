@@ -218,7 +218,7 @@ export async function replyToTracking(token: string, reply: string): Promise<Tra
   if (view.stopId) {
     await query(
       `INSERT INTO van_stop_contacts (stop_id, pick_list_id, method, outcome, told_date, note, by_name) VALUES ($1, $2, 'link', $3, $4::date, $5, 'Customer')`,
-      [view.stopId, view.pickListId, reply === 'confirmed' ? 'confirmed' : 'cannot_do', reply === 'confirmed' ? view.date : null, 'On the tracking page'],
+      [view.stopId, view.pickListId, reply === 'confirmed' ? 'confirmed' : 'cannot_do', view.date, 'On the tracking page'],
     ).catch((error) => console.warn('Customer reply not put on the contact log', error instanceof Error ? error.message : 'failed'));
   }
   const day = longDay(view.date);
