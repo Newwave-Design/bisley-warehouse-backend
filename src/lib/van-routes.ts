@@ -8,6 +8,7 @@
 import { getPool, query } from '../db/index.js';
 import { ensureDeliveryServiceColumns } from './delivery-services.js';
 import { cleanPostcode, driveFactor, driveMatrix, ensureDriveTimeTables, estimateDrive, geocodePostcodes, roadShape, type DriveMatrix, type DriveSource, type Place } from './drive-times.js';
+import { getDeliveryDues } from './delivery-due.js';
 import { computeBoxHolds } from './box-holds.js';
 import { takeStockForShippedLists } from './collection-stock.js';
 import { fulfillPickListInMedusa } from './medusa-fulfillment.js';
@@ -445,7 +446,7 @@ function dropForCustom(custom: any): Drop {
   };
 }
 
-async function depotPlace(): Promise<Place> {
+export async function depotPlace(): Promise<Place> {
   const postcode = cleanPostcode(process.env.VAN_DEPOT_POSTCODE) || WAREHOUSE_COLLECTION.postcode;
   const found = await geocodePostcodes([postcode]);
   return found.get(cleanPostcode(postcode)) || DEPOT_FALLBACK;
@@ -649,9 +650,10 @@ export async function loadMap(filter: { from?: string; to?: string; all?: boolea
     if (shape.note) notes.add(shape.note);
     vans.push({ id: route.id, name: route.name, date: route.date, status: route.status, stops, line: shape.line, roads: shape.roads });
   }
+  const dues = await getDeliveryDues(candidates.map((candidate) => candidate.pickListId));
   const waiting = candidates.flatMap((candidate) => {
     const place = places.get(candidate.postcode);
-    return place ? [{ pickListId: candidate.pickListId, ...place, customerName: candidate.customerName, pickListNumber: candidate.pickListNumber, postcode: candidate.postcode, ready: candidate.ready }] : [];
+    return place ? [{ pickListId: candidate.pickListId, ...place, customerName: candidate.customerName, pickListNumber: candidate.pickListNumber, postcode: candidate.postcode, ready: candidate.ready, due: dues[candidate.pickListId]?.light ?? null }] : [];
   });
   return { depot, routes: vans, waiting, notes: [...notes] };
 }
