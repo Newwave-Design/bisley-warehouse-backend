@@ -90,11 +90,33 @@ function summary(order: Candidate) {
 }
 
 /**
+ * Reading every open order and what holds it takes several seconds, too long to repeat on each click. The list a search
+ * read is kept for two minutes and used to redraw the route. The CSV and the email always read it again.
+ */
+const KEEP_MS = 120_000;
+let kept: { at: number; list: Promise<Candidate[]> } | null = null;
+
+function openOrders(fresh: boolean): Promise<Candidate[]> {
+  if (fresh || !kept || Date.now() - kept.at > KEEP_MS) {
+    const mine = { at: Date.now(), list: loadCandidates({ all: true }) };
+    kept = mine;
+    mine.list.catch(() => { if (kept === mine) kept = null; });
+  }
+  return kept.list;
+}
+
+async function pickedOrders(ids: string[], fresh: boolean): Promise<Candidate[]> {
+  const take = (list: Candidate[]) => list.filter((order) => ids.includes(order.pickListId));
+  const found = take(await openOrders(fresh));
+  return found.length === ids.length || fresh ? found : take(await openOrders(true));
+}
+
+/**
  * The road from the warehouse to the destination, and how far every order not on a van sits from that road and from the
  * destination. The screen decides how wide to look, so widening it does not ask again.
  */
 export async function alongRoute(input: { destination?: unknown }) {
-  const [destination, depot, candidates] = await Promise.all([findDestination(input.destination), depotPlace(), loadCandidates({ all: true })]);
+  const [destination, depot, candidates] = await Promise.all([findDestination(input.destination), depotPlace(), openOrders(true)]);
   const shape = await roadShape([depot, destination]);
   const places = await geocodePostcodes(candidates.map((order) => order.postcode));
   const dues = await getDeliveryDues(candidates.map((order) => order.pickListId));
@@ -136,10 +158,10 @@ function pickedIds(value: unknown): string[] {
   return ids;
 }
 
-/** The shortest run from the warehouse through the picked orders, on to the destination when there is one, and home. */
-export async function planTrip(input: { pick_list_ids?: unknown; day_hours?: unknown; end?: unknown }) {
+/** The shortest run from the warehouse through the picked orders, on to the destination when there is one. The drive home is not counted. */
+export async function planTrip(input: { pick_list_ids?: unknown; day_hours?: unknown; end?: unknown }, fresh = false) {
   const ids = pickedIds(input.pick_list_ids);
-  const [candidates, depot] = await Promise.all([loadCandidates({ pickListIds: ids }), depotPlace()]);
+  const [candidates, depot] = await Promise.all([pickedOrders(ids, fresh), depotPlace()]);
   const places = await geocodePostcodes(candidates.map((order) => order.postcode));
   const located = candidates.filter((order) => places.has(order.postcode));
   if (!located.length) throw new VanRouteError(409, 'None of those orders can go on a route now. Search again.');
@@ -148,11 +170,9 @@ export async function planTrip(input: { pick_list_ids?: unknown; day_hours?: unk
   const endAt = end ? points.push(end) - 1 : 0;
   const matrix = await driveMatrix(points);
   const direct = (a: number, b: number) => matrix.minutes[a][b];
-  // For the planner, point 0 on the way "back" means: to the destination, then home.
-  const drive = (a: number, b: number) => (b === 0 && a !== 0 && endAt ? direct(a, endAt) + direct(endAt, 0) : direct(a, b));
-  // The order of the drops is the shortest way from the warehouse to the destination.
-  const outbound = (a: number, b: number) => (b === 0 && endAt ? direct(a, endAt) : direct(a, b));
-  const sequence = bestOrder(located.map((_, index) => index + 1), outbound);
+  // For the planner, point 0 on the way "back" is the end of the run: the destination, or the last drop. Never the drive home.
+  const drive = (a: number, b: number) => (b !== 0 || a === 0 ? direct(a, b) : endAt ? direct(a, endAt) : 0);
+  const sequence = bestOrder(located.map((_, index) => index + 1), drive);
   const shift = { ...DEFAULT_SHIFT, shiftMinutes: dayMinutes(input.day_hours) };
   const timing = routeTiming(sequence, (point) => unloadMinutes(located[point - 1].load, located[point - 1].roomOfChoice), drive, shift);
   const dues = await getDeliveryDues(located.map((order) => order.pickListId));
@@ -178,10 +198,8 @@ export async function planTrip(input: { pick_list_ids?: unknown; day_hours?: unk
     };
   });
   const toEndKm = endAt ? matrix.km[at][endAt] : 0;
-  const returnKm = matrix.km[endAt || at][0];
-  totalKm += toEndKm + returnKm;
-  // The map draws the way out only: the drive home would lie over it and hide the change.
-  const shape = await roadShape([depot, ...stops, end || depot]);
+  totalKm += toEndKm;
+  const shape = await roadShape([depot, ...stops, ...(end ? [end] : [])]);
   const load = addLoads(located.map((order) => order.load));
   const warnings: string[] = [];
   const left = ids.length - located.length;
@@ -198,7 +216,6 @@ export async function planTrip(input: { pick_list_ids?: unknown; day_hours?: unk
     totals: {
       miles: miles(totalKm),
       toEndMiles: endAt ? miles(toEndKm) : null,
-      returnMiles: miles(returnKm),
       driveMinutes: Math.round(timing.driveMinutes),
       unloadMinutes: Math.round(timing.unloadMinutes),
       breakMinutes: timing.breakMinutes,
@@ -299,13 +316,13 @@ export async function emailTrip(input: { to?: unknown; destination?: unknown; pi
   const from = String(process.env.VAN_EMAIL_FROM || process.env.RESEND_FROM_CONTACT || process.env.SGK_EMAIL_FROM || '').trim();
   if (!from) throw new VanRouteError(503, 'No sender is set. Add VAN_EMAIL_FROM to the warehouse service, or use Download CSV.');
   await ensureTripSends();
-  const trip = await planTrip(input);
+  const trip = await planTrip(input, true);
   const destination = String(input.destination ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 60);
   const subject = `Delivery route${destination ? ` to ${destination}` : ''}: ${trip.stops.length} ${trip.stops.length === 1 ? 'drop' : 'drops'}`;
   const text = [
     `Delivery route${destination ? ` to ${destination}` : ''}. The list is attached.`,
     '',
-    `${trip.stops.length} drops, ${trip.totals.miles} miles including the drive back.`,
+    `${trip.stops.length} drops, ${trip.totals.miles} miles, not counting the drive back.`,
     `Total time ${formatDuration(trip.totals.totalMinutes)}: ${formatDuration(trip.totals.driveMinutes)} driving, ${formatDuration(trip.totals.unloadMinutes)} unloading, ${formatDuration(trip.totals.breakMinutes)} break.`,
     `Arrival times assume leaving at ${trip.totals.startTime}.${trip.estimated ? ' Drive times are estimates.' : ''}`,
     ...(trip.warnings.length ? ['', ...trip.warnings] : []),
