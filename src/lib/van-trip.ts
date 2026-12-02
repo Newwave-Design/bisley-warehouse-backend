@@ -90,25 +90,32 @@ function summary(order: Candidate) {
 }
 
 /**
- * Reading every open order and what holds it takes several seconds, too long to repeat on each click. The list a search
- * read is kept for two minutes and used to redraw the route. The CSV and the email always read it again.
+ * Reading every open order, what holds it and when it is due takes several seconds (the due dates rebuild the stock
+ * holds), too long to repeat on each click. What a search read is kept for two minutes and used to redraw the route.
+ * The CSV and the email always read it again.
  */
 const KEEP_MS = 120_000;
-let kept: { at: number; list: Promise<Candidate[]> } | null = null;
+type Open = { list: Candidate[]; dues: Awaited<ReturnType<typeof getDeliveryDues>> };
+let kept: { at: number; open: Promise<Open> } | null = null;
 
-function openOrders(fresh: boolean): Promise<Candidate[]> {
-  if (fresh || !kept || Date.now() - kept.at > KEEP_MS) {
-    const mine = { at: Date.now(), list: loadCandidates({ all: true }) };
-    kept = mine;
-    mine.list.catch(() => { if (kept === mine) kept = null; });
-  }
-  return kept.list;
+async function readOpen(): Promise<Open> {
+  const list = await loadCandidates({ all: true });
+  return { list, dues: await getDeliveryDues(list.map((order) => order.pickListId)) };
 }
 
-async function pickedOrders(ids: string[], fresh: boolean): Promise<Candidate[]> {
-  const take = (list: Candidate[]) => list.filter((order) => ids.includes(order.pickListId));
+function openOrders(fresh: boolean): Promise<Open> {
+  if (fresh || !kept || Date.now() - kept.at > KEEP_MS) {
+    const mine = { at: Date.now(), open: readOpen() };
+    kept = mine;
+    mine.open.catch(() => { if (kept === mine) kept = null; });
+  }
+  return kept.open;
+}
+
+async function pickedOrders(ids: string[], fresh: boolean): Promise<Open> {
+  const take = ({ list, dues }: Open): Open => ({ list: list.filter((order) => ids.includes(order.pickListId)), dues });
   const found = take(await openOrders(fresh));
-  return found.length === ids.length || fresh ? found : take(await openOrders(true));
+  return found.list.length === ids.length || fresh ? found : take(await openOrders(true));
 }
 
 /**
@@ -116,10 +123,9 @@ async function pickedOrders(ids: string[], fresh: boolean): Promise<Candidate[]>
  * destination. The screen decides how wide to look, so widening it does not ask again.
  */
 export async function alongRoute(input: { destination?: unknown }) {
-  const [destination, depot, candidates] = await Promise.all([findDestination(input.destination), depotPlace(), openOrders(true)]);
+  const [destination, depot, { list: candidates, dues }] = await Promise.all([findDestination(input.destination), depotPlace(), openOrders(true)]);
   const shape = await roadShape([depot, destination]);
   const places = await geocodePostcodes(candidates.map((order) => order.postcode));
-  const dues = await getDeliveryDues(candidates.map((order) => order.pickListId));
   const orders = candidates.flatMap((order) => {
     const place = places.get(order.postcode);
     if (!place) return [];
@@ -161,7 +167,12 @@ function pickedIds(value: unknown): string[] {
 /** The shortest run from the warehouse through the picked orders, on to the destination when there is one. The drive home is not counted. */
 export async function planTrip(input: { pick_list_ids?: unknown; day_hours?: unknown; end?: unknown }, fresh = false) {
   const ids = pickedIds(input.pick_list_ids);
-  const [candidates, depot] = await Promise.all([pickedOrders(ids, fresh), depotPlace()]);
+  const started = Date.now();
+  // How long each step took, so a slow redraw can be traced.
+  const timings: Record<string, number> = {};
+  const mark = (step: string) => { timings[step] = Date.now() - started; };
+  const [{ list: candidates, dues }, depot] = await Promise.all([pickedOrders(ids, fresh), depotPlace()]);
+  mark('orders');
   const places = await geocodePostcodes(candidates.map((order) => order.postcode));
   const located = candidates.filter((order) => places.has(order.postcode));
   if (!located.length) throw new VanRouteError(409, 'None of those orders can go on a route now. Search again.');
@@ -169,13 +180,13 @@ export async function planTrip(input: { pick_list_ids?: unknown; day_hours?: unk
   const end = endPoint(input.end);
   const endAt = end ? points.push(end) - 1 : 0;
   const matrix = await driveMatrix(points);
+  mark('driveTimes');
   const direct = (a: number, b: number) => matrix.minutes[a][b];
   // For the planner, point 0 on the way "back" is the end of the run: the destination, or the last drop. Never the drive home.
   const drive = (a: number, b: number) => (b !== 0 || a === 0 ? direct(a, b) : endAt ? direct(a, endAt) : 0);
   const sequence = bestOrder(located.map((_, index) => index + 1), drive);
   const shift = { ...DEFAULT_SHIFT, shiftMinutes: dayMinutes(input.day_hours) };
   const timing = routeTiming(sequence, (point) => unloadMinutes(located[point - 1].load, located[point - 1].roomOfChoice), drive, shift);
-  const dues = await getDeliveryDues(located.map((order) => order.pickListId));
   let at = 0;
   let totalKm = 0;
   const stops = timing.stops.map((leg, index) => {
@@ -200,6 +211,7 @@ export async function planTrip(input: { pick_list_ids?: unknown; day_hours?: unk
   const toEndKm = endAt ? matrix.km[at][endAt] : 0;
   totalKm += toEndKm;
   const shape = await roadShape([depot, ...stops, ...(end ? [end] : [])]);
+  mark('roadLine');
   const load = addLoads(located.map((order) => order.load));
   const warnings: string[] = [];
   const left = ids.length - located.length;
@@ -226,6 +238,7 @@ export async function planTrip(input: { pick_list_ids?: unknown; day_hours?: unk
       pieces: load.pieces,
       weightKg: Math.round(load.weightKg),
     },
+    timings,
     estimated: matrix.source === 'estimate',
     warnings,
   };
