@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { sendVanEmail, vanSenders } from './van-post.js'
+import { mpCopies, sendVanEmail, vanSenders } from './van-post.js'
 import { contactState } from './van-routes.js'
 
 const KEYS = ['VAN_EMAIL_FROM', 'RESEND_FROM_CONTACT', 'SGK_EMAIL_FROM', 'RESEND_FROM_MARKETING', 'RESEND_API_KEY', 'VAN_EMAIL_TEST_TO', 'VAN_EMAIL_REPLY_TO', 'WAREHOUSE_ENV']
@@ -39,6 +39,31 @@ test('a refused sender falls back to the next, and replies go to the orders mail
     assert.equal(resend.sent[1].reply_to, 'orders@bisleydirect.co.uk')
   } finally { resend.restore() }
 }))
+
+test('emails to MP are copied to Matt and Mark, but a test address gets no copies', () => withEnv({ RESEND_API_KEY: 'k' }, async () => {
+  delete process.env.MP_COPY_EMAILS
+  assert.deepEqual(mpCopies(), ['matt@ovara.co.uk', 'mark@ovara.co.uk'])
+  const resend = fakeResend([200, 200, 200])
+  try {
+    await sendVanEmail('mp@example.com', 'Hello', 'Text', mpCopies())
+    assert.deepEqual(resend.sent[0].cc, ['matt@ovara.co.uk', 'mark@ovara.co.uk'])
+    await sendVanEmail('sam@example.com', 'Hello', 'Text')
+    assert.equal(resend.sent[1].cc, undefined)
+    process.env.VAN_EMAIL_TEST_TO = 'test@example.com'
+    await sendVanEmail('mp@example.com', 'Hello', 'Text', mpCopies())
+    assert.equal(resend.sent[2].cc, undefined)
+  } finally { resend.restore() }
+}))
+
+test('the pages MP opens from an email show no money', async () => {
+  const { runPage } = await import('./van-driver.js')
+  const { formPage, requestEmail, runSheetEmail } = await import('./van-schedule.js')
+  const stop = { id: 'a', customerName: 'Sam', phone: '07000 000000', email: 'sam@example.com', addressLines: ['1 Test Street'], postcode: 'NP19 7SR', pickListNumber: 'PL-1', items: [{ qty: 1, title: 'Cabinet' }], load: { pieces: 1, weightKg: 30 }, outcome: null, roomOfChoice: false, notes: '', net: 499, total: 598.8, value: 499, price: 499 }
+  const route = { name: 'Run', date: '2026-12-04', deliveryDate: '2026-12-05', status: 'OUT', stops: [stop], load: { pieces: 1, weightKg: 30 }, net: 499, total: 598.8, value: 499 } as any
+  for (const text of [runPage(route), formPage(route, '2026-12-01'), requestEmail(route, 'https://x/schedule/t').text, runSheetEmail(route, 'https://x/run/t').text]) {
+    assert.ok(!/£|499|598|ex VAT|inc VAT/i.test(text), text.slice(0, 200))
+  }
+})
 
 test('a failure that is not about the sender is not retried', () => withEnv({ RESEND_API_KEY: 'k', SGK_EMAIL_FROM: 'warehouse@bisleydirect.co.uk' }, async () => {
   const resend = fakeResend([500])

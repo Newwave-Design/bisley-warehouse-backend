@@ -10,7 +10,7 @@ import { baseUrl } from './mp-tracking.js';
 import { createNotification } from './notifications.js';
 import { ukToday } from './van-departure.js';
 import { driverLink } from './van-driver.js';
-import { escapeHtml as escape, longDay, mpAddress, sendVanEmail } from './van-post.js';
+import { escapeHtml as escape, longDay, mpAddress, mpCopies, sendVanEmail } from './van-post.js';
 import { MP_LINK_DAYS, VanRouteError, loadKey, loadRoute, updateRoute, type RouteView } from './van-routes.js';
 import { isWorkingIsoDay } from './working-days.js';
 
@@ -79,7 +79,7 @@ export async function sendDateRequest(routeId: string, actor: string, reminder =
   if (!base) throw new VanRouteError(503, 'No web address is set for the link. Add MP_TRACKING_BASE_URL to the warehouse service.');
   const token = randomBytes(24).toString('base64url');
   const email = requestEmail(route, `${base}/schedule/${token}`);
-  const to = await sendVanEmail(mpAddress(), reminder ? `Reminder: ${email.subject}` : email.subject, email.text);
+  const to = await sendVanEmail(mpAddress(), reminder ? `Reminder: ${email.subject}` : email.subject, email.text, mpCopies());
   // Saved only once sent, so a failed send leaves an earlier link working.
   await query(
     `UPDATE van_routes SET schedule_token_hash = $2, schedule_sent_at = NOW(), schedule_sent_to = $3, schedule_answered_at = NULL, schedule_load_key = $4 WHERE id = $1`,
@@ -116,7 +116,7 @@ export async function sendRunSheet(routeId: string, actor = ''): Promise<{ to: s
   if (!route.date) throw new VanRouteError(409, 'Set the collection date first. A run sheet without one is no use to MP.');
   if (!route.stops.length) throw new VanRouteError(409, `${route.name} has no drops to send.`);
   const email = runSheetEmail(route, await driverLink(routeId), route.mpLoadChanged);
-  const to = await sendVanEmail(mpAddress(), email.subject, email.text);
+  const to = await sendVanEmail(mpAddress(), email.subject, email.text, mpCopies());
   await query(`UPDATE van_routes SET run_sheet_sent_at = NOW(), schedule_load_key = $2 WHERE id = $1`, [routeId, loadKey(route.stops)]);
   if (actor) await createNotification('van_dates', `Run sheet sent to MP: ${route.name}`, `Emailed ${to} (${actor})`, { link: '/van-routes' });
   return { to };

@@ -21,8 +21,8 @@ export function vanSenders(): string[] {
   return [...new Set([own, DELIVERIES, known ? named(known) : ''].filter(Boolean))];
 }
 
-/** Sends one email and returns the address it went to. */
-export async function sendVanEmail(to: string, subject: string, text: string): Promise<string> {
+/** Sends one email and returns the address it went to. `copies` are copied in, except when a test address stands in for the real one. */
+export async function sendVanEmail(to: string, subject: string, text: string, copies: string[] = []): Promise<string> {
   const key = String(process.env.RESEND_API_KEY || '').trim();
   if (!key) throw new VanRouteError(503, 'The warehouse cannot send email: it needs the shop\'s RESEND_API_KEY.');
   const test = String(process.env.VAN_EMAIL_TEST_TO || '').trim();
@@ -30,12 +30,13 @@ export async function sendVanEmail(to: string, subject: string, text: string): P
   const address = test || to;
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address)) throw new VanRouteError(409, 'There is no email address to send to.');
   const replyTo = String(process.env.VAN_EMAIL_REPLY_TO || '').trim() || ORDERS_MAILBOX;
+  const cc = test ? [] : copies.filter((copy) => copy.toLowerCase() !== address.toLowerCase());
   let status = 0;
   for (const from of vanSenders()) {
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from, to: [address], subject, text, reply_to: replyTo }),
+      body: JSON.stringify({ from, to: [address], subject, text, reply_to: replyTo, ...(cc.length ? { cc } : {}) }),
       signal: AbortSignal.timeout(20000),
     });
     if (response.ok) return address;
@@ -45,6 +46,12 @@ export async function sendVanEmail(to: string, subject: string, text: string): P
     console.warn(`Resend refused the sender ${from} (${status})`);
   }
   throw new VanRouteError(502, `The email could not be sent (${status}).`);
+}
+
+/** Who is copied on every email to MP: MP_COPY_EMAILS (commas between addresses) when set, or Matt and Mark. */
+export function mpCopies(): string[] {
+  const set = String(process.env.MP_COPY_EMAILS ?? 'matt@ovara.co.uk,mark@ovara.co.uk');
+  return [...new Set(set.split(',').map((address) => address.trim()).filter((address) => /^[^@s]+@[^@s]+.[^@s]+$/.test(address)))];
 }
 
 /** MP's address for run emails. */
