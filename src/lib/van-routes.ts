@@ -1060,6 +1060,15 @@ function routeFields(input: RouteInput): Record<string, unknown> {
   return fields;
 }
 
+/** "Pending 4" after Pending 1 and Pending 3: one more than the highest number in use that day, so a name is never given twice. */
+async function nextRunName(client: PoolClient, word: 'Luton' | 'Pending', date: string | null): Promise<string> {
+  const used = await client.query(
+    `SELECT COALESCE(MAX(substring(name from '^' || $2 || ' (\d+)$')::int), 0) AS n FROM van_routes WHERE route_date IS NOT DISTINCT FROM $1::date`,
+    [date, word],
+  );
+  return `${word} ${Number(used.rows[0].n) + 1}`;
+}
+
 export async function createRoute(input: RouteInput, actor: string): Promise<ChangeResult & { routeId: string }> {
   const fields = routeFields(input);
   if (fields.delivery_date && !fields.route_date) throw new VanRouteError(400, 'Give the collection date as well as the delivery date.');
@@ -1067,8 +1076,7 @@ export async function createRoute(input: RouteInput, actor: string): Promise<Cha
   let routeId = '';
   const result = await change(actor, 'Added a van', [], async (client) => {
     if (!fields.name) {
-      const count = await client.query(`SELECT COUNT(*)::int AS n FROM van_routes WHERE route_date IS NOT DISTINCT FROM $1::date`, [fields.route_date || null]);
-      fields.name = `${fields.route_date ? 'Luton' : 'Pending'} ${count.rows[0].n + 1}`;
+      fields.name = await nextRunName(client, fields.route_date ? 'Luton' : 'Pending', (fields.route_date as string) || null);
     }
     fields.created_by = actor;
     const columns = Object.keys(fields);
@@ -1096,9 +1104,8 @@ export async function updateRoute(id: string, input: RouteInput, actor: string):
     if (altersPlan && row.status !== 'PLANNED') throw new VanRouteError(409, row.status === 'LOCKED' ? `${row.name} is confirmed. Reopen it before changing its day, hours or van size.` : `${row.name} has left the warehouse, so its day, hours and van size cannot be changed.`);
     // A run that gets its first date stops being called pending.
     if (fields.route_date && !row.date_text && /^Pending \d+$/.test(String(fields.name || row.name))) {
-      const count = await client.query(`SELECT COUNT(*)::int AS n FROM van_routes WHERE route_date = $1::date`, [fields.route_date]);
       if (!columns.includes('name')) columns.push('name');
-      fields.name = `Luton ${count.rows[0].n + 1}`;
+      fields.name = await nextRunName(client, 'Luton', fields.route_date as string);
     }
     await client.query(
       `UPDATE van_routes SET ${columns.map((column, i) => `${column} = $${i + 2}`).join(', ')} WHERE id = $1`,
