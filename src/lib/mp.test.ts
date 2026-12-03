@@ -37,3 +37,10 @@ test('an order queued for MP leaves the Pick MP list', () => {
   assert.deepEqual(list.orders, [{ pickListId: 'a', date: '2026-12-07', run: 'Run 1', drop: 1, confirmed: false }]);
   assert.deepEqual(list.held, ['c']);
 });
+
+test('an MP carton label carries its drop number and run', () => {
+  const input = { orderNumber: '161', name: 'Sam', lines: ['1 High Street'], postcode: 'CF10 1EP', cartons: [{ title: 'Cupboard' }] };
+  const [onRun] = mpCartonLabels({ ...input, drop: 3, run: 'Preston' });
+  assert.ok(onRun.includes('DROP 3') && onRun.includes('Preston'));
+  assert.ok(!mpCartonLabels(input)[0].includes('DROP'));
+});

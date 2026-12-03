@@ -104,6 +104,8 @@ export function ensureVanRoutes(): Promise<void> {
         pieces INTEGER NOT NULL DEFAULT 0,
         printed_by TEXT
       )`);
+      // The drop number the labels carry. Null on labels printed before it was added: those are not called out of date for it.
+      await query(`ALTER TABLE van_stop_labels ADD COLUMN IF NOT EXISTS drop_no INTEGER`);
       // A van load goes out as it is, with no carton, unless the stop says otherwise.
       await query(`ALTER TABLE van_route_stops ADD COLUMN IF NOT EXISTS unpackaged BOOLEAN NOT NULL DEFAULT true`);
       await query(`ALTER TABLE van_route_stops ADD COLUMN IF NOT EXISTS outcome VARCHAR(12)`);
@@ -597,7 +599,7 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
   const orderIds = [...new Set((stops.rows as any[]).map((row) => row.pick_list_id).filter(Boolean))] as string[];
   const [drops, contacts, depot] = await Promise.all([dropsForOrders(orderIds), contactsFor((stops.rows as any[]).map((row) => row.id)), depotPlace()]);
   const printed = new Map<string, any>();
-  const labelRows = await query(`SELECT stop_id, printed_at, to_char(route_date, 'YYYY-MM-DD') AS date, route_name, pieces FROM van_stop_labels WHERE stop_id = ANY($1::uuid[])`, [(stops.rows as any[]).map((row) => row.id)]);
+  const labelRows = await query(`SELECT stop_id, printed_at, to_char(route_date, 'YYYY-MM-DD') AS date, route_name, pieces, drop_no FROM van_stop_labels WHERE stop_id = ANY($1::uuid[])`, [(stops.rows as any[]).map((row) => row.id)]);
   for (const labelRow of labelRows.rows as any[]) printed.set(labelRow.stop_id, labelRow);
   const proofs = new Map<string, { receivedBy: string; photo: boolean }>();
   const proofRows = await query(`SELECT stop_id, received_by, photo IS NOT NULL AS has_photo FROM van_stop_proof WHERE stop_id = ANY($1::uuid[])`, [(stops.rows as any[]).map((row) => row.id)]);
@@ -645,9 +647,9 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
       const was = printed.get(stop.id);
       const label = was ? {
         printedAt: new Date(was.printed_at).toISOString(), day: labelDay(was.date), van: text(was.route_name),
-        stale: was.date !== date || text(was.route_name) !== text(row.name) || Number(was.pieces) !== drop.load.pieces,
+        stale: was.date !== date || text(was.route_name) !== text(row.name) || Number(was.pieces) !== drop.load.pieces || (was.drop_no != null && Number(was.drop_no) !== i + 1),
       } : null;
-      if (label?.stale && !stop.outcome) warnings.push(`Its labels say ${label.day}, ${label.van}${Number(was.pieces) !== drop.load.pieces ? `, ${was.pieces} pieces` : ''}. Print them again`);
+      if (label?.stale && !stop.outcome) warnings.push(`Its labels say ${label.day}, ${label.van}${Number(was.pieces) !== drop.load.pieces ? `, ${was.pieces} pieces` : ''}${was.drop_no != null && Number(was.drop_no) !== i + 1 ? `, drop ${was.drop_no}` : ''}. Print them again`);
       if (stop.outcome === 'failed') warnings.push(`Not delivered${stop.outcome_note ? `: ${text(stop.outcome_note)}` : ''}. The order is still marked shipped`);
       if (drop.load.unknownPieces) warnings.push(`${drop.load.unknownPieces} item${drop.load.unknownPieces === 1 ? ' has' : 's have'} no weight or size on file, so a heavy item was assumed`);
       if (contact.status === 'cannot') warnings.push('The customer cannot do this day. Move the drop to another run, or agree a day and record it');
@@ -1910,6 +1912,8 @@ function labelsOf(stop: StopView, route: RouteView): StopLabels {
     phone: stop.phone,
     date: route.date,
     van: route.name,
+    drop: route.stops.findIndex((entry) => entry.id === stop.id) + 1,
+    drops: route.stops.length,
     unpackaged: stop.unpackaged,
     roomOfChoice: stop.roomOfChoice,
     items: stop.items.map((item) => ({ title: item.title, sku: item.sku, qty: item.qty, weightKg: item.weightKg, heavy: item.heavy })),
@@ -1945,9 +1949,9 @@ export async function markLabelsPrinted(stopIds: string[], actor: string): Promi
   for (const route of routes.filter((entry) => entry.date)) {
     for (const stop of route.stops.filter((entry) => ids.includes(entry.id))) {
       await query(
-        `INSERT INTO van_stop_labels (stop_id, route_date, route_name, pieces, printed_by) VALUES ($1, $2::date, $3, $4, $5)
-         ON CONFLICT (stop_id) DO UPDATE SET printed_at = NOW(), route_date = EXCLUDED.route_date, route_name = EXCLUDED.route_name, pieces = EXCLUDED.pieces, printed_by = EXCLUDED.printed_by`,
-        [stop.id, route.date, route.name, stop.load.pieces, actor],
+        `INSERT INTO van_stop_labels (stop_id, route_date, route_name, pieces, printed_by, drop_no) VALUES ($1, $2::date, $3, $4, $5, $6)
+         ON CONFLICT (stop_id) DO UPDATE SET printed_at = NOW(), route_date = EXCLUDED.route_date, route_name = EXCLUDED.route_name, pieces = EXCLUDED.pieces, printed_by = EXCLUDED.printed_by, drop_no = EXCLUDED.drop_no`,
+        [stop.id, route.date, route.name, stop.load.pieces, actor, route.stops.findIndex((entry) => entry.id === stop.id) + 1],
       );
       count += 1;
     }

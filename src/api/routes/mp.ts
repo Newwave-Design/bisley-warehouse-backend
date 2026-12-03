@@ -163,6 +163,8 @@ function labelsFor(group: MpConsignment): string[] {
     postcode: group.postcode,
     collectionDate: group.collectionDate,
     notes: group.notes,
+    drop: group.van?.drop,
+    run: group.van?.run,
     cartons: group.cartons,
   });
 }
@@ -174,6 +176,11 @@ export async function mpLabelsForBooking(bookingId: string): Promise<{ trackingN
   if (!pickListId) return [];
   const group = (await loadConsignments({ view: 'all', pickListIds: [pickListId] })).find((entry) => entry.bookingIds.includes(bookingId));
   if (!group) return [];
+  // The label says which drop it is, so the run it is on is looked up when it is not already known.
+  if (!group.van) {
+    const stop = (await vanCollections()).find((entry) => entry.pickListId === pickListId);
+    if (stop) group.van = { routeId: stop.routeId, run: stop.run, drop: stop.drop };
+  }
   return labelsFor(group).map((job, index) => ({ trackingNumber: `MP-${group.orderNumber}-${index + 1}`, format: 'ZPL', content: Buffer.from(job, 'latin1').toString('base64') }));
 }
 
@@ -290,6 +297,12 @@ router.post('/labels', authMiddleware, async (req: AuthRequest, res: Response) =
     // Orders on a van route have no booking, and still need their cartons labelled.
     const vans = await loadVanConsignments(new Set(found.map((group) => group.pickListId)));
     found.push(...vans.filter((group) => pickListIds.includes(group.pickListId)));
+    // Every label says which drop it is, a queued order's too.
+    const onVan = new Map((await vanCollections()).map((stop) => [stop.pickListId, stop]));
+    for (const group of found) {
+      const stop = onVan.get(group.pickListId);
+      if (stop && !group.van) group.van = { routeId: stop.routeId, run: stop.run, drop: stop.drop };
+    }
     const jobs = pickListIds.flatMap((id) => found.filter((group) => group.pickListId === id).flatMap(labelsFor));
     return jobs.length ? res.json({ jobs }) : res.status(404).json({ error: 'No MP labels for those orders' });
   } catch (error) {

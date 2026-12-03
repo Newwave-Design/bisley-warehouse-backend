@@ -49,3 +49,10 @@ test('a loose load has no order number or code', () => {
   assert.match(label, /LOOSE LOAD/)
   assert.doesNotMatch(label, /\^BQN/)
 })
+
+test('the label says which drop it is, so the van is loaded in order', () => {
+  const [label] = vanLabels({ ...source, drop: 3, drops: 8 }).map(vanLabelZpl)
+  assert.ok(label.includes('DROP 3 OF 8 - Luton 1'))
+  const [plain] = vanLabels(source).map(vanLabelZpl)
+  assert.ok(!plain.includes('DROP') && plain.includes('Luton 1'))
+})

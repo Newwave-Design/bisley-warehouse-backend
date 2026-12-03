@@ -25,6 +25,9 @@ export interface VanLabel {
   /** YYYY-MM-DD, kept so a later change of day can be spotted. */
   date: string;
   van: string;
+  /** Which drop this is on the run, and how many drops the run has, so the van is loaded in order. 0 when not known. */
+  drop: number;
+  drops: number;
   /** This piece, and how many pieces the drop has. */
   piece: number;
   pieces: number;
@@ -45,6 +48,8 @@ export interface VanLabelSource {
   phone: string;
   date: string;
   van: string;
+  drop?: number;
+  drops?: number;
   unpackaged: boolean;
   roomOfChoice: boolean;
   items: { title: string; sku: string; qty: number; weightKg: number | null; heavy: boolean }[];
@@ -80,6 +85,8 @@ export function vanLabels(source: VanLabelSource): VanLabel[] {
     day: labelDay(source.date),
     date: source.date,
     van: source.van,
+    drop: source.drop || 0,
+    drops: source.drops || 0,
     piece: index + 1,
     pieces: units.length,
     title: item.title,
@@ -119,7 +126,8 @@ export function vanLabelZpl(label: VanLabel): string {
     '^FO420,66^A0N,28,28^FR^FDNOT FOR A COURIER^FS',
     // Day and van, with the piece count to the right
     `^FO30,118^A0N,84,84^FD${clip(label.day, 12)}^FS`,
-    `^FO30,206^A0N,40,40^FD${clip(label.van, 22)}^FS`,
+    // The drop number, so the van is loaded last drop first.
+    `^FO30,206^A0N,40,40^FD${clip(label.drop ? `DROP ${label.drop}${label.drops ? ` OF ${label.drops}` : ''} - ${label.van}` : label.van, 26)}^FS`,
     `^FO${label.pieces >= 10 ? 560 : 590},${label.pieces >= 10 ? 130 : 118}^A0N,${label.pieces >= 10 ? 96 : 130},${label.pieces >= 10 ? 96 : 130}^FD${count}^FS`,
     '^FO20,256^GB772,4,4^FS',
   ];

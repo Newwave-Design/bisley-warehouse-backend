@@ -16,6 +16,9 @@ export interface MpLabelInput {
   /** YYYY-MM-DD, or empty when no day has been chosen. */
   collectionDate?: string | null;
   notes?: string;
+  /** Which drop this order is on its run, and the run's name, so the van is loaded in order. Left out when it is on no run. */
+  drop?: number;
+  run?: string;
   /** One entry per carton, in label order. */
   cartons: { title: string; sku?: string }[];
 }
@@ -59,6 +62,10 @@ export function mpCartonLabel(input: MpLabelInput, index: number): string {
   }
   cmds.push(`^FO30,${y + 6}^A0N,66,66^FD${clip(input.postcode, 10)}^FS`);
   cmds.push(`^FO560,106^A0N,${total >= 10 ? 100 : 140},${total >= 10 ? 90 : 130}^FD${index + 1}/${total}^FS`);
+  if (input.drop) {
+    cmds.push(`^FO560,262^A0N,64,64^FDDROP ${input.drop}^FS`);
+    if (input.run) cmds.push(`^FO560,332^A0N,28,28^FD${clip(input.run, 15)}^FS`);
+  }
   // What is in this carton, over up to three lines
   cmds.push('^FO20,396^GB772,4,4^FS');
   cmds.push(`^FO30,410^A0N,40,40^FB752,3,4,L,0^FD${clip(carton.title || carton.sku || '', 105)}^FS`);
