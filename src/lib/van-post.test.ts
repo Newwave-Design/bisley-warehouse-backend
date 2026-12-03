@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mpCopies, sendVanEmail, vanSenders } from './van-post.js'
+import { mpCopies, mpReplyTo, sendVanEmail, vanSenders } from './van-post.js'
 import { contactState } from './van-routes.js'
 
 const KEYS = ['VAN_EMAIL_FROM', 'RESEND_FROM_CONTACT', 'SGK_EMAIL_FROM', 'RESEND_FROM_MARKETING', 'RESEND_API_KEY', 'VAN_EMAIL_TEST_TO', 'VAN_EMAIL_REPLY_TO', 'WAREHOUSE_ENV']
@@ -45,10 +45,13 @@ test('emails to MP are copied to Matt and Mark, but a test address gets no copie
   assert.deepEqual(mpCopies(), ['matt@ovara.co.uk', 'mark@ovara.co.uk'])
   const resend = fakeResend([200, 200, 200])
   try {
-    await sendVanEmail('mp@example.com', 'Hello', 'Text', mpCopies())
+    delete process.env.MP_REPLY_TO
+    await sendVanEmail('mp@example.com', 'Hello', 'Text', mpCopies(), mpReplyTo())
     assert.deepEqual(resend.sent[0].cc, ['matt@ovara.co.uk', 'mark@ovara.co.uk'])
+    assert.equal(resend.sent[0].reply_to, 'mark@ovara.co.uk')
     await sendVanEmail('sam@example.com', 'Hello', 'Text')
     assert.equal(resend.sent[1].cc, undefined)
+    assert.equal(resend.sent[1].reply_to, 'orders@bisleydirect.co.uk')
     process.env.VAN_EMAIL_TEST_TO = 'test@example.com'
     await sendVanEmail('mp@example.com', 'Hello', 'Text', mpCopies())
     assert.equal(resend.sent[2].cc, undefined)

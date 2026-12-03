@@ -21,15 +21,15 @@ export function vanSenders(): string[] {
   return [...new Set([own, DELIVERIES, known ? named(known) : ''].filter(Boolean))];
 }
 
-/** Sends one email and returns the address it went to. `copies` are copied in, except when a test address stands in for the real one. */
-export async function sendVanEmail(to: string, subject: string, text: string, copies: string[] = []): Promise<string> {
+/** Sends one email and returns the address it went to. `copies` are copied in, except when a test address stands in for the real one. `replies` is where a reply goes; left out, it is the orders mailbox. */
+export async function sendVanEmail(to: string, subject: string, text: string, copies: string[] = [], replies = ''): Promise<string> {
   const key = String(process.env.RESEND_API_KEY || '').trim();
   if (!key) throw new VanRouteError(503, 'The warehouse cannot send email: it needs the shop\'s RESEND_API_KEY.');
   const test = String(process.env.VAN_EMAIL_TEST_TO || '').trim();
   if (process.env.WAREHOUSE_ENV === 'staging' && !test) throw new VanRouteError(409, 'Staging does not send these emails. Set VAN_EMAIL_TEST_TO to try it.');
   const address = test || to;
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address)) throw new VanRouteError(409, 'There is no email address to send to.');
-  const replyTo = String(process.env.VAN_EMAIL_REPLY_TO || '').trim() || ORDERS_MAILBOX;
+  const replyTo = replies || String(process.env.VAN_EMAIL_REPLY_TO || '').trim() || ORDERS_MAILBOX;
   const cc = test ? [] : copies.filter((copy) => copy.toLowerCase() !== address.toLowerCase());
   let status = 0;
   for (const from of vanSenders()) {
@@ -52,6 +52,11 @@ export async function sendVanEmail(to: string, subject: string, text: string, co
 export function mpCopies(): string[] {
   const set = String(process.env.MP_COPY_EMAILS ?? 'matt@ovara.co.uk,mark@ovara.co.uk');
   return [...new Set(set.split(',').map((address) => address.trim()).filter((address) => /^[^@s]+@[^@s]+.[^@s]+$/.test(address)))];
+}
+
+/** Where MP's replies go: MP_REPLY_TO when set, or Mark. */
+export function mpReplyTo(): string {
+  return String(process.env.MP_REPLY_TO || '').trim() || 'mark@ovara.co.uk';
 }
 
 /** MP's address for run emails. */

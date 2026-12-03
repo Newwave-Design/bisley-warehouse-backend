@@ -132,7 +132,7 @@ A run can be created without `date`. It is named "Pending N", listed first, and 
 
 While a run is pending its orders keep their own delivery day and are not on the scanner's Pick MP list: they appear there once the run has a collection date. On the scanner a van-run order is picked and then queued for collection, with no courier or dates to choose; it stays on its run. It cannot be booked with MP, marked as left, or have labels marked printed, and its customers cannot be told a date. Quotes and planning skip it unless it is named.
 
-Every email to MP (dates, reminder, run sheet) is copied to `MP_COPY_EMAILS` (commas between addresses; default matt@ovara.co.uk and mark@ovara.co.uk). Customer emails are not copied. No email or linked page shows an order value.
+Every email to MP (dates, reminder, run sheet) is copied to `MP_COPY_EMAILS` (commas between addresses; default matt@ovara.co.uk and mark@ovara.co.uk). MP's replies go to `MP_REPLY_TO` (default mark@ovara.co.uk). Customer emails are not copied and their replies still go to the orders mailbox. No email or linked page shows an order value.
 
 `POST /api/van-routes/:id/request-dates` emails MP (`MP_BOOKING_EMAIL`, default Mpservicesltd2020@gmail.com) the postcodes, pieces and weights with a link to `/schedule/<token>`. It needs a PLANNED run with stops, `RESEND_API_KEY` and a web address (`MP_TRACKING_BASE_URL` or the Railway domain). Staging sends only to `VAN_EMAIL_TEST_TO`. If MP has not chosen dates two days later, one reminder is sent (on a working day, 09:00 to 16:00).
 
