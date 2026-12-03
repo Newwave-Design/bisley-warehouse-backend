@@ -8,7 +8,7 @@ import { query } from '../../db/index.js';
 import { actorName, shipBookedPickList } from '../../lib/pick-list-events.js';
 import { fulfillPickListInMedusa } from '../../lib/medusa-fulfillment.js';
 import { takeStockForBookedCollection } from '../../lib/collection-stock.js';
-import { mpCartonLabels, mpDay } from '../../lib/mp.js';
+import { mpCartonLabels, mpDay, mpPickList } from '../../lib/mp.js';
 import { vanCollections } from '../../lib/mp-van.js';
 import { releaseDatedDeliveries } from '../../lib/van-routes.js';
 import { prepareMpTracking } from '../../lib/mp-tracking.js';
@@ -183,27 +183,16 @@ function fail(res: Response, what: string, error: unknown) {
 }
 
 /**
- * GET /api/mp/pick: what the handheld's Pick MP list shows. Every order MP is coming for that has not gone yet,
- * from the van routes and from orders booked with MP.
+ * GET /api/mp/pick: what the handheld's Pick MP list shows. Orders on a van run that still have to be picked and queued
+ * for MP. An order already queued for MP is left out: it is on the MP tab.
  */
 router.get('/pick', authMiddleware, async (_req: AuthRequest, res: Response) => {
   try {
-    const booked = await loadConsignments({ view: 'queued' });
-    const onBooking = new Set(booked.map((group) => group.pickListId));
-    const vans = await vanCollections();
-    const onVan = new Map(vans.map((stop) => [stop.pickListId, stop]));
-    // A confirmed order stays in its run, so the run is seen whole.
-    const orders = [
-      ...booked.map((group) => {
-        const stop = onVan.get(group.pickListId);
-        return { pickListId: group.pickListId, date: stop?.date || group.collectionDate || '', run: stop?.run || '', drop: stop?.drop || 0, confirmed: true };
-      }),
-      // A run with no collection day yet is not ready to pick.
-      ...vans.filter((stop) => stop.date && !onBooking.has(stop.pickListId)).map(({ pickListId, date, run, drop }) => ({ pickListId, date, run, drop, confirmed: false })),
-    ];
-    // On a run with no collection day: not to be picked or booked anywhere yet.
-    const held = vans.filter((stop) => !stop.date && !onBooking.has(stop.pickListId)).map((stop) => stop.pickListId);
-    return res.json({ orders, held });
+    const [queued, vans] = await Promise.all([
+      query(`SELECT DISTINCT pick_list_id FROM collection_bookings WHERE ${LIVE} AND sent_at IS NULL`),
+      vanCollections(),
+    ]);
+    return res.json(mpPickList((queued.rows as { pick_list_id: string }[]).map((row) => row.pick_list_id), vans));
   } catch (error) {
     return fail(res, 'load the MP pick list', error);
   }

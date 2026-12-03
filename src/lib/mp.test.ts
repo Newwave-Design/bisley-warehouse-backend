@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mpCartonLabels, mpDay } from './mp.js';
+import { mpCartonLabels, mpDay, mpPickList } from './mp.js';
 
 test('one label per carton, numbered, with who, what and where', () => {
   const jobs = mpCartonLabels({
@@ -24,4 +24,16 @@ test('only real days are accepted', () => {
   assert.equal(mpDay('2026-12-07'), '2026-12-07');
   assert.equal(mpDay('2026-02-31'), undefined);
   assert.equal(mpDay('07/12/2026'), undefined);
+});
+
+test('an order queued for MP leaves the Pick MP list', () => {
+  const vans = [
+    { pickListId: 'a', date: '2026-12-07', run: 'Run 1', drop: 1 },
+    { pickListId: 'b', date: '2026-12-07', run: 'Run 1', drop: 2 },
+    { pickListId: 'c', date: '', run: 'Run 2', drop: 1 },
+    { pickListId: 'd', date: null, run: 'Run 2', drop: 2 },
+  ];
+  const list = mpPickList(['b', 'd', 'not-on-a-van'], vans);
+  assert.deepEqual(list.orders, [{ pickListId: 'a', date: '2026-12-07', run: 'Run 1', drop: 1, confirmed: false }]);
+  assert.deepEqual(list.held, ['c']);
 });

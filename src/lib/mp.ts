@@ -71,3 +71,22 @@ export function mpCartonLabel(input: MpLabelInput, index: number): string {
 export function mpCartonLabels(input: MpLabelInput): string[] {
   return input.cartons.map((_, index) => mpCartonLabel(input, index));
 }
+
+export interface MpPickRow { pickListId: string; date: string; run: string; drop: number; confirmed: boolean }
+
+/**
+ * What the handheld's Pick MP list shows: orders on a van run with a collection day that have not been queued for MP yet.
+ * Queuing an order takes it off this list; it is then on the MP tab, waiting to be collected.
+ * `held` is orders on a run with no collection day yet: not to be picked or booked anywhere.
+ */
+export function mpPickList(
+  queuedPickListIds: Iterable<string>,
+  vans: { pickListId: string; date?: string | null; run: string; drop: number }[],
+): { orders: MpPickRow[]; held: string[] } {
+  const queued = new Set(queuedPickListIds);
+  const waiting = vans.filter((stop) => !queued.has(stop.pickListId));
+  return {
+    orders: waiting.filter((stop) => stop.date).map((stop) => ({ pickListId: stop.pickListId, date: String(stop.date), run: stop.run, drop: stop.drop, confirmed: false })),
+    held: waiting.filter((stop) => !stop.date).map((stop) => stop.pickListId),
+  };
+}
