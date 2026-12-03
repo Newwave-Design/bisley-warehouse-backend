@@ -225,54 +225,9 @@ export function routeTiming(order: number[], service: (point: number) => number,
   };
 }
 
-function driveOnly(order: number[], drive: Drive): number {
-  return workMinutes(order, () => 0, drive);
-}
-
-/** The shortest order to visit these points, starting and ending at the warehouse. Good, not provably best. */
+/** The order to visit these points: the one nearest the warehouse first, the furthest last. Ties keep the order given. */
 export function bestOrder(points: number[], drive: Drive): number[] {
-  if (points.length < 2) return [...points];
-  // Start with the nearest point each time.
-  const left = new Set(points);
-  let order: number[] = [];
-  let at = 0;
-  while (left.size) {
-    let next = -1;
-    let nearest = Infinity;
-    for (const point of left) {
-      const minutes = drive(at, point);
-      if (minutes < nearest) { nearest = minutes; next = point; }
-    }
-    order.push(next);
-    left.delete(next);
-    at = next;
-  }
-  // Then keep any change that shortens the day: reversing a stretch, or moving one stop elsewhere.
-  let best = driveOnly(order, drive);
-  let improved = true;
-  let rounds = 0;
-  while (improved && rounds < 50) {
-    improved = false;
-    rounds += 1;
-    for (let i = 0; i < order.length - 1; i += 1) {
-      for (let j = i + 1; j < order.length; j += 1) {
-        const trial = [...order.slice(0, i), ...order.slice(i, j + 1).reverse(), ...order.slice(j + 1)];
-        const cost = driveOnly(trial, drive);
-        if (cost < best - 0.01) { order = trial; best = cost; improved = true; }
-      }
-    }
-    for (let i = 0; i < order.length; i += 1) {
-      for (let j = 0; j < order.length; j += 1) {
-        if (i === j) continue;
-        const trial = [...order];
-        const [moved] = trial.splice(i, 1);
-        trial.splice(j, 0, moved);
-        const cost = driveOnly(trial, drive);
-        if (cost < best - 0.01) { order = trial; best = cost; improved = true; }
-      }
-    }
-  }
-  return order;
+  return points.map((point, index) => ({ point, index, away: drive(0, point) })).sort((a, b) => a.away - b.away || a.index - b.index).map((entry) => entry.point);
 }
 
 /** Where a new point adds the least driving, and how many drive minutes it adds there. */

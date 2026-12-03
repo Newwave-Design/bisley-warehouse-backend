@@ -167,7 +167,7 @@ function pickedIds(value: unknown): string[] {
   return ids;
 }
 
-/** The shortest run from the warehouse through the picked orders, on to the destination when there is one. The drive home is not counted. */
+/** The run from the warehouse through the picked orders, nearest first, on to the destination when there is one. The drive home is not counted. */
 export async function planTrip(input: { pick_list_ids?: unknown; day_hours?: unknown; end?: unknown }, fresh = false) {
   const ids = pickedIds(input.pick_list_ids);
   const started = Date.now();

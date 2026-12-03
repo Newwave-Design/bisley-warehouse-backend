@@ -1149,16 +1149,14 @@ async function bestSequence(routeId: string): Promise<string[]> {
 }
 
 async function sequenceOf(route: RouteView): Promise<string[]> {
-  // Drops already made (or failed) keep their place at the front; the rest are ordered from where the van now is.
+  // Drops already made (or failed) keep their place at the front; the rest go nearest the warehouse first.
   const done = route.stops.filter((stop) => stop.outcome);
   const located = route.stops.filter((stop) => stop.located && !stop.outcome);
   const rest = route.stops.filter((stop) => !stop.located && !stop.outcome);
   if (located.length < 2) return [...done, ...located, ...rest].map((stop) => stop.id);
   const problem = await problemFor([route], []);
-  const lastDone = [...done].reverse().find((stop) => problem.pointOf.has(stop.id));
-  const origin = lastDone ? problem.pointOf.get(lastDone.id)! : 0;
-  const drive = (a: number, b: number) => problem.drive(a === 0 ? origin : a, b);
-  const order = bestOrder(located.map((stop) => problem.pointOf.get(stop.id)!), drive);
+  // Nearest the warehouse first, furthest last.
+  const order = bestOrder(located.map((stop) => problem.pointOf.get(stop.id)!), problem.drive);
   return [...done.map((stop) => stop.id), ...order.map((point) => problem.stopOf.get(point)!), ...rest.map((stop) => stop.id)];
 }
 
@@ -1217,7 +1215,7 @@ export async function addStops(
     const count = stopIds.length;
     return { summary: `Added ${count} stop${count === 1 ? '' : 's'} to ${row.name} on ${longDate(row.date_text)}` };
   });
-  // With no position given, the whole run is put in its shortest one-way order, nearest the warehouse first. Part of the same change for undo.
+  // With no position given, the whole run is put in order, nearest the warehouse first and furthest last. Part of the same change for undo.
   if (input.position == null) await resequence(routeId, { keep: false });
   await noteOnOrders(pickListIds, actor, `Planned on the van: ${routeName}, ${longDate(routeDate)}`);
   return { ...result, stopIds };
@@ -1331,7 +1329,7 @@ export async function updateStop(stopId: string, input: { unload_minutes?: unkno
   });
 }
 
-/** Sets the order of stops: the ids given, or the shortest order when none are given. */
+/** Sets the order of stops: the ids given, or nearest the warehouse first when none are given. */
 export async function reorderRoute(routeId: string, stopIds: string[] | null, actor: string): Promise<ChangeResult> {
   const ids = stopIds ?? await bestSequence(routeId);
   return change(actor, 'Reordered a van', [routeId], async (client) => {
@@ -1340,7 +1338,7 @@ export async function reorderRoute(routeId: string, stopIds: string[] | null, ac
     const have = (current.rows as any[]).map((stop) => stop.id);
     const wanted = ids.filter((id) => have.includes(id));
     await setOrder(client, routeId, [...wanted, ...have.filter((id) => !wanted.includes(id))]);
-    return { summary: stopIds ? `Reordered ${row.name} on ${longDate(row.date_text)}` : `Put ${row.name} on ${longDate(row.date_text)} in the shortest order` };
+    return { summary: stopIds ? `Reordered ${row.name} on ${longDate(row.date_text)}` : `Put ${row.name} on ${longDate(row.date_text)} in order, nearest first` };
   });
 }
 
