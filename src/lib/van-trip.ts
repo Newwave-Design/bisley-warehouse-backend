@@ -119,15 +119,36 @@ async function pickedOrders(ids: string[], fresh: boolean): Promise<Open> {
   return found.list.length === ids.length || fresh ? found : take(await openOrders(true));
 }
 
+export const MAX_DESTINATIONS = 6;
+
+/** What was typed: `destinations` (a list) or one `destination`. Blanks and repeats are dropped. */
+export function destinationsAsked(input: { destination?: unknown; destinations?: unknown }): string[] {
+  const raw = Array.isArray(input.destinations) ? input.destinations : [input.destination];
+  const seen = new Set<string>();
+  const asked = raw.map((value) => String(value ?? '').trim()).filter((value) => value && !seen.has(value.toLowerCase()) && seen.add(value.toLowerCase()));
+  if (!asked.length) throw new VanRouteError(400, 'Type a destination: a postcode or a town.');
+  if (asked.length > MAX_DESTINATIONS) throw new VanRouteError(400, `Search at most ${MAX_DESTINATIONS} destinations at once.`);
+  return asked;
+}
+
+/** The destinations nearest the warehouse first, so the road goes out and never doubles back. */
+export function outwardOrder<T extends Place>(depot: Place, places: T[]): T[] {
+  return [...places].sort((a, b) => straightLineKm(depot, a) - straightLineKm(depot, b));
+}
+
 /**
- * The road from the warehouse to the destination, and how far every order not on a van sits from that road and from the
- * destination. The screen decides how wide to look, so widening it does not ask again.
+ * The road from the warehouse out through the destinations, and how far every order not on a van sits from that road and
+ * from the nearest destination. The screen decides how wide to look, so widening it does not ask again. `destination`
+ * is the furthest one, where the run ends.
  */
-export async function alongRoute(input: { destination?: unknown }) {
-  const [destination, depot, { list: open, dues }] = await Promise.all([findDestination(input.destination), depotPlace(), openOrders(true)]);
+export async function alongRoute(input: { destination?: unknown; destinations?: unknown }) {
+  const asked = destinationsAsked(input);
+  const [found, depot, { list: open, dues }] = await Promise.all([Promise.all(asked.map((value) => findDestination(value))), depotPlace(), openOrders(true)]);
+  const destinations = outwardOrder(depot, found);
+  const destination = destinations[destinations.length - 1];
   // Only orders whose items are in stock are offered for a run.
   const candidates = open.filter((order) => order.inStock);
-  const shape = await roadShape([depot, destination]);
+  const shape = await roadShape([depot, ...destinations]);
   const places = await geocodePostcodes(candidates.map((order) => order.postcode));
   const orders = candidates.flatMap((order) => {
     const place = places.get(order.postcode);
@@ -139,12 +160,13 @@ export async function alongRoute(input: { destination?: unknown }) {
       lat: place.lat,
       lng: place.lng,
       milesFromRoute: miles(kmToLine(place, shape.line)),
-      milesFromDestination: miles(straightLineKm(place, destination)),
+      milesFromDestination: miles(Math.min(...destinations.map((end) => straightLineKm(place, end)))),
     }];
   });
   return {
     depot,
     destination,
+    destinations,
     line: shape.line,
     roads: shape.roads,
     note: shape.note,

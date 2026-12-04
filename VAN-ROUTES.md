@@ -173,6 +173,8 @@ An order our driver takes (a van run, or an MP booking) goes to the shop as ship
 
 `GET /map` and `POST /along` only return orders whose items are all in stock (`inStock` on a candidate), including a part split off a larger order. Orders waiting for stock are left off the map; `GET /candidates` still lists them.
 
+`POST /along` takes `destinations` (up to 6 postcodes or towns) or one `destination`. The road runs from the warehouse through them nearest first; each order's `milesFromDestination` is to the nearest one. The reply has `destinations` in that order, and `destination` is the furthest, where a planned trip ends.
+
 ## Planning, picking, confirmed
 
 A run is only a plan until its booking is confirmed (`POST /:id/lock`, status `LOCKED`; `POST /:id/unlock` reopens it).

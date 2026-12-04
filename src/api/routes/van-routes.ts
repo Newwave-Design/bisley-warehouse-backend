@@ -111,7 +111,7 @@ router.post('/plan', handle(async (req) => plan({
 }, actor(req))));
 
 /** POST /api/van-routes/along: { destination }. Orders on the way there, with how far off the road each one is. Changes nothing. */
-router.post('/along', handle(async (req) => alongRoute({ destination: req.body?.destination })));
+router.post('/along', handle(async (req) => alongRoute({ destination: req.body?.destination, destinations: req.body?.destinations })));
 
 /** POST /api/van-routes/cards: { pick_list_ids }. Flag and item pictures for the map's hover cards. */
 router.post('/cards', handle(async (req) => orderCards({ pick_list_ids: req.body?.pick_list_ids })));
