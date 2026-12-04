@@ -188,8 +188,8 @@ test('the dates page lets MP ask to remove a drop and add an offered nearby orde
   const extra = { pickListId: '33333333-3333-4333-8333-333333333333', pickListNumber: 'PL-20261204-0009', postcode: 'CF10 1EP', pieces: 2, weightKg: 61.4, milesOff: 3, items: [{ sku: 'A', title: 'Cabinet', qty: 2, weightKg: 30, heavy: true, sizeKnown: true }], lat: 51.5, lng: -3.2 }
   const route = { name: 'Run', date: '2026-12-08', deliveryDate: '', stops: [stop, asked] } as any
   const html = formPage(route, '2026-12-01', '', null, [extra])
-  assert.ok(html.includes(`name="remove" value="${stop.id}" style="display:inline;width:auto;margin:0">`))
-  assert.ok(html.includes(`name="remove" value="${asked.id}" style="display:inline;width:auto;margin:0" checked>`))
+  assert.ok(html.includes(`name="remove" value="${stop.id}">`))
+  assert.ok(html.includes(`name="remove" value="${asked.id}" checked>`))
   assert.ok(html.includes('Optional extras') && html.includes(`name="add" value="${extra.pickListId}"`))
   assert.ok(html.includes('CF10 1EP, 2 pieces, about 61 kg') && html.includes('3 miles off the route') && html.includes('2 x Cabinet'))
   // The extras give no order number, name or money.

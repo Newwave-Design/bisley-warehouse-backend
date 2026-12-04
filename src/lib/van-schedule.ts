@@ -131,7 +131,8 @@ function page(body: string): string {
 <meta name="robots" content="noindex, nofollow"><title>Bisley run dates</title>
 <style>body{margin:0;background:#f1f2f4;color:#111;font:16px/1.5 Arial,sans-serif}main{max-width:480px;margin:24px auto;background:#fff;border-radius:12px;padding:24px}
 h1{font-size:22px;margin:4px 0 8px}.brand{font-weight:700;letter-spacing:2px}label{display:block;margin:14px 0;font-weight:700}input{display:block;margin-top:4px;font-size:16px;padding:8px;width:100%;box-sizing:border-box}
-button{font-size:16px;font-weight:700;background:#111;color:#fff;border:0;border-radius:8px;padding:12px;width:100%}ul{padding-left:0;list-style:none}.error{color:#b91c1c;font-weight:700}.small{color:#666;font-size:14px}${COLUMN_CSS}</style>
+button{font-size:16px;font-weight:700;background:#111;color:#fff;border:0;border-radius:8px;padding:12px;width:100%}ul{padding-left:0;list-style:none}.error{color:#b91c1c;font-weight:700}.small{color:#666;font-size:14px}
+.tick{display:flex;align-items:center;gap:10px;margin:8px 0 4px;padding:10px 12px;min-height:44px;box-sizing:border-box;border:1px solid #9ca3af;border-radius:8px;font-weight:700;font-size:16px;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}.tick input{display:inline;width:22px;height:22px;margin:0;padding:0;flex:none}.tick:has(input:checked){border-color:#111;background:#f3f4f6}${COLUMN_CSS}</style>
 </head><body><main><p class="brand">BISLEY</p>${body}</main></body></html>`;
 }
 
@@ -216,7 +217,7 @@ async function pageParts(route: RouteView): Promise<{ map: PageMap | null; extra
 }
 
 const tick = (name: string, value: string, words: string, on = false) =>
-  `<label style="display:flex;align-items:center;gap:6px;margin:4px 0;font-weight:400;font-size:14px"><input type="checkbox" name="${name}" value="${escape(value)}" style="display:inline;width:auto;margin:0"${on ? ' checked' : ''}> ${words}</label>`;
+  `<label class="tick"><input type="checkbox" name="${name}" value="${escape(value)}"${on ? ' checked' : ''}> ${words}</label>`;
 const directions = (postcode: string) => (postcode
   ? ` <a class="small" style="color:#1d4ed8" target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(postcode)}">Directions</a>` : '');
 
