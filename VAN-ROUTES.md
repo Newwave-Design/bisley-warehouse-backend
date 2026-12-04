@@ -50,6 +50,7 @@ Send `requested_by` in the body to say who asked; the history then reads "Name (
 | `POST /changes/:id/undo` | Undo that change |
 | `GET /to-tell` | Stops whose customer has no date, or has the wrong one |
 | `POST /stops/:id/contact` | Record a call or email: `method` (`call`, `email`), `outcome` (`told`, `confirmed`, `no_answer`, `cannot_do`), `note` |
+| `POST /stops/:id/refused` | The customer refused: `note`. Recorded as `cannot_do`, taken off the van (a confirmed van too, until it leaves) and emailed to Mark (`VAN_REFUSED_TO` to change who). Answers `removed`, `emailed`, `emailError` |
 | `GET /stops/:id/email` | The email that would be sent |
 | `POST /stops/:id/email` | Email the customer the date (optional `subject`, `text`) and record it as told |
 

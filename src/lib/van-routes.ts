@@ -1276,18 +1276,23 @@ async function resequence(routeId: string, opts: { keep: boolean; newStopIds?: s
   }
 }
 
-export async function removeStop(stopId: string, actor: string): Promise<ChangeResult> {
+/**
+ * Takes a stop off its van. `evenIfConfirmed` is for a customer who has refused the day: the drop comes off a confirmed
+ * van too, as long as it has not left.
+ */
+export async function removeStop(stopId: string, actor: string, opts: { evenIfConfirmed?: boolean; summary?: string; orderNote?: string } = {}): Promise<ChangeResult> {
   if (!UUID.test(stopId)) throw new VanRouteError(404, 'No such stop.');
   const stop = await query(`SELECT route_id, pick_list_id FROM van_route_stops WHERE id = $1`, [stopId]);
   if (!stop.rows[0]) throw new VanRouteError(404, 'No such stop.');
   const routeId = stop.rows[0].route_id as string;
-  const result = await change(actor, 'Took a stop off a van', [routeId], async (client) => {
-    const row = await routeRow(client, routeId, { forEdit: true });
+  const result = await change(actor, opts.summary || 'Took a stop off a van', [routeId], async (client) => {
+    const row = await routeRow(client, routeId, { forEdit: !opts.evenIfConfirmed });
+    if (opts.evenIfConfirmed && row.status !== 'PLANNED' && row.status !== 'LOCKED') throw new VanRouteError(409, `${row.name} has already left, so the drop cannot come off it.`);
     await client.query(`DELETE FROM van_route_stops WHERE id = $1`, [stopId]);
     await renumber(client, routeId);
-    return { summary: `Took a stop off ${row.name} on ${longDate(row.date_text)}` };
+    return { summary: `${opts.summary || 'Took a stop off'} ${row.name} on ${longDate(row.date_text)}` };
   });
-  if (stop.rows[0].pick_list_id) await noteOnOrders([stop.rows[0].pick_list_id], actor, 'Taken off the van plan');
+  if (stop.rows[0].pick_list_id) await noteOnOrders([stop.rows[0].pick_list_id], actor, opts.orderNote || 'Taken off the van plan');
   return result;
 }
 

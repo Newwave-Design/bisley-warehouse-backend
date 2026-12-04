@@ -51,7 +51,7 @@ export async function sendVanEmail(to: string, subject: string, text: string, co
 /** Who is copied on every email to MP: MP_COPY_EMAILS (commas between addresses) when set, or Matt and Mark. */
 export function mpCopies(): string[] {
   const set = String(process.env.MP_COPY_EMAILS ?? 'matt@ovara.co.uk,mark@ovara.co.uk');
-  return [...new Set(set.split(',').map((address) => address.trim()).filter((address) => /^[^@s]+@[^@s]+.[^@s]+$/.test(address)))];
+  return [...new Set(set.split(',').map((address) => address.trim()).filter((address) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address)))];
 }
 
 /** Where MP's replies go: MP_REPLY_TO when set, or Mark. */

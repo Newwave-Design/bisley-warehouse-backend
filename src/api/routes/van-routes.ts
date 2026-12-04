@@ -13,6 +13,7 @@ import { alongRoute, emailTrip, orderCards, orderWorth, planTrip, tripCsv } from
 import { devAuthAllowed } from '../../lib/auth-config.js';
 import { dateEmail, sendDateEmail } from '../../lib/van-mail.js';
 import { sendDateRequest, sendRunSheet } from '../../lib/van-schedule.js';
+import { refuseStop } from '../../lib/van-refuse.js';
 import { HEAVY_KG, LUTON } from '../../lib/van-planner.js';
 import { driveProvider } from '../../lib/drive-times.js';
 
@@ -166,6 +167,12 @@ router.get('/stops/:id/proof', handle(async (req) => loadProofPhoto(req.params.i
 
 /** POST /api/van-routes/stops/:id/outcome: delivered, failed or clear, once the van has left. */
 router.post('/stops/:id/outcome', handle(async (req) => recordOutcome(req.params.id, { outcome: req.body?.outcome, note: req.body?.note }, actor(req))));
+
+/**
+ * POST /api/van-routes/stops/:id/refused: { note }. The customer refused the delivery: recorded, taken off the van (a
+ * confirmed van too, until it leaves) and Mark is emailed. Answers { removed, emailed, emailError }.
+ */
+router.post('/stops/:id/refused', handle(async (req) => refuseStop(req.params.id, { note: req.body?.note }, actor(req))));
 
 /** POST /api/van-routes/stops/:id/contact: record a call or an email about the date. */
 router.post('/stops/:id/contact', handle(async (req) => ({ stop: await recordContact(req.params.id, req.body || {}, actor(req)) })));
