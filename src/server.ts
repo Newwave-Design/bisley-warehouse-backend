@@ -159,13 +159,14 @@ app.all('/run/:token', async (req, res) => {
   }
 });
 
-// MP chooses a run's dates. Public: the long random link is the key. Opening it changes nothing; only the form does.
+// MP chooses a run's dates, and can ask for a drop to come off or add a nearby order. Public: the long random link is
+// the key. Opening it changes nothing; only the form does.
 app.use('/schedule', express.urlencoded({ extended: false, limit: '4kb' }));
 app.all('/schedule/:token', async (req, res) => {
   res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex' });
   try {
     const page = req.method === 'POST'
-      ? await answerDateRequest(req.params.token, String(req.body?.collection || ''), String(req.body?.delivery || ''))
+      ? await answerDateRequest(req.params.token, String(req.body?.collection || ''), String(req.body?.delivery || ''), { remove: req.body?.remove, add: req.body?.add, note: req.body?.note })
       : await showDateRequest(req.params.token);
     res.status(page.status).type('html').send(page.html);
   } catch (error) {

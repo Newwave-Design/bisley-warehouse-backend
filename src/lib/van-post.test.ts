@@ -179,3 +179,22 @@ test('each row on the dates page links to directions for its postcode only', asy
   assert.equal(html.split('>Directions</a>').length - 1, 1)
   assert.ok(!html.includes('Test%20Street') && !html.includes('Sam'))
 })
+
+test('the dates page lets MP ask to remove a drop and add an offered nearby order', async () => {
+  const { formPage } = await import('./van-schedule.js')
+  const { mapBlock } = await import('./van-page-map.js')
+  const stop = { id: '11111111-1111-4111-8111-111111111111', customerName: 'Sam', addressLines: ['1 Test Street'], postcode: 'NP19 7SR', items: [], load: { pieces: 1, weightKg: 30 }, removalAsked: null }
+  const asked = { ...stop, id: '22222222-2222-4222-8222-222222222222', removalAsked: { at: '2026-12-04T10:00:00Z', note: '' } }
+  const extra = { pickListId: '33333333-3333-4333-8333-333333333333', pickListNumber: 'PL-20261204-0009', postcode: 'CF10 1EP', pieces: 2, weightKg: 61.4, milesOff: 3, items: [{ sku: 'A', title: 'Cabinet', qty: 2, weightKg: 30, heavy: true, sizeKnown: true }], lat: 51.5, lng: -3.2 }
+  const route = { name: 'Run', date: '2026-12-08', deliveryDate: '', stops: [stop, asked] } as any
+  const html = formPage(route, '2026-12-01', '', null, [extra])
+  assert.ok(html.includes(`name="remove" value="${stop.id}" style="display:inline;width:auto;margin:0">`))
+  assert.ok(html.includes(`name="remove" value="${asked.id}" style="display:inline;width:auto;margin:0" checked>`))
+  assert.ok(html.includes('Optional extras') && html.includes(`name="add" value="${extra.pickListId}"`))
+  assert.ok(html.includes('CF10 1EP, 2 pieces, about 61 kg') && html.includes('3 miles off the route') && html.includes('2 x Cabinet'))
+  // The extras give no order number, name or money.
+  assert.ok(!html.includes('PL-20261204-0009') && !html.includes('Sam') && !html.includes('£'))
+  assert.ok(!formPage(route, '2026-12-01').includes('Optional extras'))
+  const map = { depot: { lat: 51.7, lng: -3 }, stops: [{ lat: 51.6, lng: -2.9, drop: 1, label: 'NP19 7SR' }], line: [] as [number, number][], roads: true, extras: [{ lat: 51.5, lng: -3.2, label: 'CF10 1EP' }] }
+  assert.ok(mapBlock(map).includes('"extras":[{"lat":51.5') && mapBlock(map).includes('Optional extra: '))
+})

@@ -6,13 +6,15 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { query } from '../db/index.js';
+import { geocodePostcodes } from './drive-times.js';
 import { baseUrl } from './mp-tracking.js';
 import { createNotification } from './notifications.js';
 import { ukToday } from './van-departure.js';
 import { driverLink } from './van-driver.js';
 import { itemsBlock, legWords, mapBlock, routeMap, totalWords, type PageMap } from './van-page-map.js';
 import { escapeHtml as escape, longDay, mpAddress, mpCopies, mpReplyTo, sendVanEmail } from './van-post.js';
-import { MP_LINK_DAYS, VanRouteError, loadKey, loadRoute, updateRoute, type RouteView } from './van-routes.js';
+import { MP_LINK_DAYS, VanRouteError, addStops, loadCandidates, loadKey, loadRoute, updateRoute, type RouteView, type StopItem } from './van-routes.js';
+import { KM_PER_MILE, kmToLine } from './van-trip.js';
 import { isWorkingIsoDay } from './working-days.js';
 
 const hashOf = (token: string) => createHash('sha256').update(token).digest('hex');
@@ -145,16 +147,71 @@ async function routeFor(token: string): Promise<string | null> {
 
 const dayAfter = (date: string) => new Date(new Date(`${date}T12:00:00Z`).getTime() + 864e5).toJSON().slice(0, 10);
 
-export function formPage(route: Pick<RouteView, 'name' | 'date' | 'deliveryDate' | 'stops'> & Partial<Pick<RouteView, 'totals'>>, today: string, error = '', map: PageMap | null = null): string {
+/** A nearby order MP may add to the run. Postcode and load only, as for the drops. */
+export interface Extra {
+  pickListId: string;
+  pickListNumber: string;
+  postcode: string;
+  pieces: number;
+  weightKg: number;
+  /** How far it is from the run's road. */
+  milesOff: number;
+  items: StopItem[];
+  lat: number;
+  lng: number;
+}
+
+const EXTRA_MILES = 10;
+const EXTRA_COUNT = 5;
+
+/** The few orders closest to the run's road that are ready to go and on no van. Empty when the road is not known. */
+export async function nearbyExtras(map: PageMap | null): Promise<Extra[]> {
+  if (!map || map.line.length < 2) return [];
+  try {
+    const open = (await loadCandidates({ all: true })).filter((order) => order.ready && order.inStock && order.postcode);
+    const places = await geocodePostcodes(open.map((order) => order.postcode));
+    return open.flatMap((order) => {
+      const place = places.get(order.postcode);
+      if (!place) return [];
+      const km = kmToLine(place, map.line);
+      if (km > EXTRA_MILES * KM_PER_MILE) return [];
+      return [{ pickListId: order.pickListId, pickListNumber: order.pickListNumber, postcode: order.postcode, pieces: order.load.pieces, weightKg: order.load.weightKg, milesOff: Math.round(km / KM_PER_MILE), items: order.items, lat: place.lat, lng: place.lng }];
+    }).sort((a, b) => a.milesOff - b.milesOff).slice(0, EXTRA_COUNT);
+  } catch (error) {
+    console.warn('Nearby orders for MP could not be read:', error instanceof Error ? error.message : error);
+    return [];
+  }
+}
+
+/** The map and the optional extras for the dates page. The extras are on the map as grey pins. */
+async function pageParts(route: RouteView): Promise<{ map: PageMap | null; extras: Extra[] }> {
+  // Postcodes only on this page: names and addresses wait for the run sheet.
+  const map = await routeMap(route, false);
+  const extras = await nearbyExtras(map);
+  if (map) map.extras = extras.map((extra) => ({ lat: extra.lat, lng: extra.lng, label: extra.postcode }));
+  return { map, extras };
+}
+
+const tick = (name: string, value: string, words: string, on = false) =>
+  `<label style="display:flex;align-items:center;gap:6px;margin:4px 0;font-weight:400;font-size:14px"><input type="checkbox" name="${name}" value="${escape(value)}" style="display:inline;width:auto;margin:0"${on ? ' checked' : ''}> ${words}</label>`;
+const directions = (postcode: string) => (postcode
+  ? ` <a class="small" style="color:#1d4ed8" target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(postcode)}">Directions</a>` : '');
+
+export function formPage(route: Pick<RouteView, 'name' | 'date' | 'deliveryDate' | 'stops'> & Partial<Pick<RouteView, 'totals'>>, today: string, error = '', map: PageMap | null = null, extras: Extra[] = []): string {
   const from = dayAfter(today);
+  const row = 'border-top:1px solid #e5e7eb;padding:6px 0';
   return page(`<h1>${escape(route.name)}</h1><p>Choose when you will collect and when you will deliver.</p>
 ${error ? `<p class="error">${escape(error)}</p>` : ''}
 ${totalWords(route) ? `<p class="small">${totalWords(route)}</p>` : ''}
 ${mapBlock(map)}
-<ul>${route.stops.map((stop, index) => `<li style="border-top:1px solid #e5e7eb;padding:6px 0"><strong>${escape(dropLines({ stops: [stop] })[0].replace(/^1\./, `${index + 1}.`))}</strong>${legWords(stop) ? ` <span class="small">${legWords(stop)}</span>` : ''}${stop.postcode ? ` <a class="small" style="color:#1d4ed8" target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(stop.postcode)}">Directions</a>` : ''}${itemsBlock(stop.items)}</li>`).join('')}</ul>
-<form method="post"><label>Collection date<input type="date" name="collection" required min="${from}" value="${route.date}"></label>
+<form method="post">
+<ul>${route.stops.map((stop, index) => `<li style="${row}"><strong>${escape(dropLines({ stops: [stop] })[0].replace(/^1\./, `${index + 1}.`))}</strong>${legWords(stop) ? ` <span class="small">${legWords(stop)}</span>` : ''}${directions(stop.postcode)}${itemsBlock(stop.items)}${stop.id ? tick('remove', stop.id, 'Ask to remove', Boolean(stop.removalAsked)) : ''}</li>`).join('')}</ul>
+${extras.length ? `<h2 style="font-size:17px;margin:16px 0 0">Optional extras</h2>
+<ul>${extras.map((extra) => `<li style="${row}"><strong>${escape(`${extra.postcode}, ${count(extra.pieces, 'piece')}, about ${Math.round(extra.weightKg)} kg`)}</strong> <span class="small">${extra.milesOff < 1 ? 'on the route' : `${count(extra.milesOff, 'mile')} off the route`}</span>${directions(extra.postcode)}${itemsBlock(extra.items)}${tick('add', extra.pickListId, 'Add to this run')}</li>`).join('')}</ul>` : ''}
+<label>Note for Bisley<input name="note" maxlength="300"></label>
+<label>Collection date<input type="date" name="collection" required min="${from}" value="${route.date}"></label>
 <label>Delivery date<input type="date" name="delivery" required min="${from}" value="${route.deliveryDate || ''}"></label>
-<button type="submit">Confirm these dates</button></form>
+<button type="submit">Confirm</button></form>
 <p class="small">Collection is on a weekday the warehouse is open, from tomorrow. We do not deliver on Sundays.</p>`);
 }
 
@@ -162,8 +219,8 @@ export async function showDateRequest(token: string): Promise<{ status: number; 
   const id = await routeFor(token);
   if (!id) return gone();
   const route = await loadRoute(id);
-  // Postcodes only on this page: names and addresses wait for the run sheet.
-  return { status: 200, html: formPage(route, ukToday(), '', await routeMap(route, false)) };
+  const { map, extras } = await pageParts(route);
+  return { status: 200, html: formPage(route, ukToday(), '', map, extras) };
 }
 
 /** Why the two dates cannot be taken; empty when they can. */
@@ -177,20 +234,55 @@ export function dateProblem(collection: string, delivery: string, today: string)
   return '';
 }
 
-export async function answerDateRequest(token: string, collection: string, delivery: string): Promise<{ status: number; html: string }> {
+const listOf = (value: unknown) => (Array.isArray(value) ? value : value == null || value === '' ? [] : [value]).map(String);
+
+/**
+ * MP's answer: the two dates, and with them any drop they ask to have taken off (the desk decides) and any of the
+ * offered nearby orders they add. Only an order that is on offer at that moment can be added.
+ */
+export async function answerDateRequest(token: string, collection: string, delivery: string, asks: { remove?: unknown; add?: unknown; note?: unknown } = {}): Promise<{ status: number; html: string }> {
   const id = await routeFor(token);
   if (!id) return gone();
   const problem = dateProblem(collection, delivery, ukToday());
   if (problem) {
     const route = await loadRoute(id);
-    return { status: 400, html: formPage(route, ukToday(), problem, await routeMap(route, false)) };
+    const { map, extras } = await pageParts(route);
+    return { status: 400, html: formPage(route, ukToday(), problem, map, extras) };
   }
   const before = await loadRoute(id);
   const told = before.stops.filter((stop) => stop.contact.status === 'told' || stop.contact.status === 'confirmed').length;
   const moved = before.date !== collection || before.deliveryDate !== delivery;
   if (moved) await updateRoute(id, { date: collection, delivery_date: delivery }, 'MP (date link)');
+  const note = String(asks.note || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  const wanted = new Set(listOf(asks.remove));
+  const asked = before.stops.filter((stop) => wanted.has(stop.id) && !stop.removalAsked);
+  const withdrawn = before.stops.filter((stop) => !wanted.has(stop.id) && stop.removalAsked);
+  if (asked.length) await query('UPDATE van_route_stops SET mp_remove_at = NOW(), mp_remove_note = $2 WHERE id = ANY($1::uuid[])', [asked.map((stop) => stop.id), note || null]);
+  if (withdrawn.length) await query('UPDATE van_route_stops SET mp_remove_at = NULL, mp_remove_note = NULL WHERE id = ANY($1::uuid[])', [withdrawn.map((stop) => stop.id)]);
+  let added: Extra[] = [];
+  let addFailed = false;
+  const ticked = listOf(asks.add);
+  if (ticked.length) {
+    const offered = (await pageParts(before)).extras.filter((extra) => ticked.includes(extra.pickListId));
+    addFailed = offered.length < ticked.length;
+    if (offered.length) {
+      await addStops(id, { pickListIds: offered.map((extra) => extra.pickListId) }, 'MP (date link)').then(() => { added = offered; }).catch((error) => {
+        addFailed = true;
+        console.warn('MP could not add an order to the run', error instanceof Error ? error.message : 'failed');
+      });
+    }
+  }
   await query('UPDATE van_routes SET schedule_answered_at = NOW() WHERE id = $1', [id]);
   const route = await loadRoute(id);
+  if (asked.length) {
+    await createNotification('van_dates', `MP asked to take ${count(asked.length, 'drop')} off ${route.name}`,
+      `${asked.map((stop) => stop.pickListNumber || stop.customerName).join(', ')}.${note ? ` MP's note: ${note}` : ''} Remove or keep each one on the van page.`, { link: '/van-routes', severity: 'warning' });
+  }
+  if (added.length || addFailed) {
+    await createNotification('van_dates', added.length ? `MP added ${count(added.length, 'order')} to ${route.name}` : `MP tried to add an order to ${route.name}`,
+      `${added.map((extra) => extra.pickListNumber).join(', ')}${addFailed ? ' Something they ticked could not be added.' : ''}${note ? ` MP's note: ${note}` : ''}`.trim(), { link: '/van-routes', severity: 'warning' });
+  }
+  if (note && !asked.length && !added.length && !addFailed) await createNotification('van_dates', `MP left a note on ${route.name}`, note, { link: '/van-routes' });
   const retell = moved && told ? ` ${count(told, 'customer')} had been told the old date and ${told === 1 ? 'needs' : 'need'} telling again.` : '';
   await createNotification(
     'van_dates',
@@ -206,6 +298,7 @@ export async function answerDateRequest(token: string, collection: string, deliv
   return {
     status: 200,
     html: page(`<h1>Thank you</h1><p>${escape(route.name)} is set.</p><p><b>Collection:</b> ${escape(longDay(collection))}<br><b>Delivery:</b> ${escape(longDay(delivery))}</p>
+${asked.length ? `<p>We will look at your request to remove ${count(asked.length, 'drop')}. ${asked.length === 1 ? 'It stays' : 'They stay'} on the run until we confirm.</p>` : ''}${added.length ? `<p>${count(added.length, 'order')} added to the run.</p>` : ''}${addFailed ? '<p>Something you ticked could not be added. We will be in touch.</p>' : ''}
 <p>${sheet}</p><p class="small">To change these, open the same link again. It stops working once we confirm the run.</p>`),
   };
 }

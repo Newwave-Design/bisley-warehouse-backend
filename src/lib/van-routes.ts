@@ -111,6 +111,9 @@ export function ensureVanRoutes(): Promise<void> {
       await query(`ALTER TABLE van_route_stops ADD COLUMN IF NOT EXISTS outcome VARCHAR(12)`);
       await query(`ALTER TABLE van_route_stops ADD COLUMN IF NOT EXISTS outcome_note TEXT`);
       await query(`ALTER TABLE van_route_stops ADD COLUMN IF NOT EXISTS outcome_at TIMESTAMPTZ`);
+      // MP asked, on the dates page, for this drop to come off the run. The desk decides.
+      await query(`ALTER TABLE van_route_stops ADD COLUMN IF NOT EXISTS mp_remove_at TIMESTAMPTZ`);
+      await query(`ALTER TABLE van_route_stops ADD COLUMN IF NOT EXISTS mp_remove_note TEXT`);
       await query(`ALTER TABLE van_routes ADD COLUMN IF NOT EXISTS departed_at TIMESTAMPTZ`);
       // A run can wait for its pickup date: it is pending until MP or the desk gives one.
       await query(`ALTER TABLE van_routes ALTER COLUMN route_date DROP NOT NULL`);
@@ -244,6 +247,8 @@ export interface StopView extends Drop {
   outcomeNote: string;
   /** What the driver recorded at the door. */
   proof: { receivedBy: string; photo: boolean } | null;
+  /** MP asked on the dates page for this drop to come off the run. Null when they have not, or the desk chose to keep it. */
+  removalAsked: { at: string; note: string } | null;
   /** The labels last printed for this stop. `stale` when the day, the van or the number of pieces has changed since: reprint. Null when none were printed. */
   label: { printedAt: string; day: string; van: string; stale: boolean } | null;
   notes: string;
@@ -660,6 +665,7 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
       if (label?.stale && !stop.outcome) warnings.push(`Its labels say ${label.day}, ${label.van}${Number(was.pieces) !== drop.load.pieces ? `, ${was.pieces} pieces` : ''}${was.drop_no != null && Number(was.drop_no) !== i + 1 ? `, drop ${was.drop_no}` : ''}. Print them again`);
       if (stop.outcome === 'failed') warnings.push(`Not delivered${stop.outcome_note ? `: ${text(stop.outcome_note)}` : ''}. The order is still marked shipped`);
       if (drop.load.unknownPieces) warnings.push(`${drop.load.unknownPieces} item${drop.load.unknownPieces === 1 ? ' has' : 's have'} no weight or size on file, so a heavy item was assumed`);
+      if (stop.mp_remove_at && !stop.outcome) warnings.push(`MP asked to take this off the run${stop.mp_remove_note ? `: ${text(stop.mp_remove_note)}` : ''}`);
       if (contact.status === 'cannot') warnings.push('The customer cannot do this day. Move the drop to another run, or agree a day and record it');
       if (contact.status === 'retell') warnings.push(`Customer was told ${longDate(contact.toldDate || '')}, and delivery is now ${longDate(deliveryDay({ mpDelivery }, date))}`);
       return {
@@ -676,6 +682,7 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
         outcome: stop.outcome === 'delivered' || stop.outcome === 'failed' ? stop.outcome : null,
         outcomeNote: text(stop.outcome_note),
         proof: proofs.get(stop.id) || null,
+        removalAsked: stop.mp_remove_at ? { at: new Date(stop.mp_remove_at).toISOString(), note: text(stop.mp_remove_note) } : null,
         label,
         notes: text(stop.notes),
         warnings,
@@ -1331,7 +1338,7 @@ export async function moveStop(stopId: string, input: { routeId?: string; positi
   return result;
 }
 
-export async function updateStop(stopId: string, input: { unload_minutes?: unknown; notes?: unknown; unpackaged?: unknown }, actor: string): Promise<ChangeResult> {
+export async function updateStop(stopId: string, input: { unload_minutes?: unknown; notes?: unknown; unpackaged?: unknown; keep?: unknown }, actor: string): Promise<ChangeResult> {
   if (!UUID.test(stopId)) throw new VanRouteError(404, 'No such stop.');
   const stop = await query(`SELECT route_id FROM van_route_stops WHERE id = $1`, [stopId]);
   if (!stop.rows[0]) throw new VanRouteError(404, 'No such stop.');
@@ -1343,6 +1350,8 @@ export async function updateStop(stopId: string, input: { unload_minutes?: unkno
     }
     if (input.notes !== undefined) await client.query(`UPDATE van_route_stops SET notes = $2 WHERE id = $1`, [stopId, text(input.notes) || null]);
     if (input.unpackaged !== undefined) await client.query(`UPDATE van_route_stops SET unpackaged = $2 WHERE id = $1`, [stopId, Boolean(input.unpackaged)]);
+    // The desk keeps a drop MP asked to take off.
+    if (input.keep === true) await client.query(`UPDATE van_route_stops SET mp_remove_at = NULL, mp_remove_note = NULL WHERE id = $1`, [stopId]);
   });
 }
 

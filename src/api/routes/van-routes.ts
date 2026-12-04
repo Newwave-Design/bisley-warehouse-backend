@@ -139,9 +139,9 @@ router.post('/trip/email', handle(async (req) => {
   return emailTrip(req.body || {}, actorName(req.user));
 }));
 
-/** PATCH /api/van-routes/stops/:id: unload minutes, notes, and whether it goes without a carton. */
+/** PATCH /api/van-routes/stops/:id: unload minutes, notes, and whether it goes without a carton. `keep: true` clears MP's request to take it off. */
 router.patch('/stops/:id', handle(async (req) => {
-  const change = await updateStop(req.params.id, { unload_minutes: req.body?.unload_minutes, notes: req.body?.notes, unpackaged: req.body?.unpackaged }, actor(req));
+  const change = await updateStop(req.params.id, { unload_minutes: req.body?.unload_minutes, notes: req.body?.notes, unpackaged: req.body?.unpackaged, keep: req.body?.keep }, actor(req));
   return { change, ...(await stopWithRoute(req.params.id)) };
 }));
 

@@ -14,6 +14,8 @@ export interface PageMap {
   roads: boolean;
   /** The drop furthest from the warehouse by road, and the drive straight to it. */
   furthest?: { drop: number; km: number; minutes: number } | null;
+  /** Nearby orders offered as optional extras: grey pins. */
+  extras?: { lat: number; lng: number; label: string }[];
 }
 
 const miles = (km: number) => Math.round(km * 0.621371);
@@ -87,6 +89,12 @@ export function mapBlock(map: PageMap | null): string {
     note.textContent = 'Drop ' + stop.drop + (stop.label ? ': ' + stop.label : '');
     L.marker([stop.lat, stop.lng], { icon: pin(String(stop.drop), '#2563eb') }).bindTooltip(note).addTo(map);
     bounds.extend([stop.lat, stop.lng]);
+  });
+  (run.extras || []).forEach(function (extra) {
+    var note = document.createElement('span');
+    note.textContent = 'Optional extra: ' + extra.label;
+    L.marker([extra.lat, extra.lng], { icon: pin('+', '#6b7280') }).bindTooltip(note).addTo(map);
+    bounds.extend([extra.lat, extra.lng]);
   });
   L.marker([run.depot.lat, run.depot.lng], { icon: pin('W', '#111827'), zIndexOffset: 1000 }).bindTooltip('Warehouse').addTo(map);
   run.line.forEach(function (point) { bounds.extend(point); });
