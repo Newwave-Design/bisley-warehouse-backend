@@ -55,6 +55,21 @@ export function itemsBlock(items: StopView['items']): string {
   }).join('');
 }
 
+/**
+ * On a wide screen the map fills the left of the window and stays put, and the rest of the page runs down a column on
+ * the right. On a phone it is one column: the heading, the map, then the rest.
+ */
+export const COLUMN_CSS = `.c-brand{display:none}@media(min-width:900px){main:has(.cols){max-width:none;margin:0;padding:0;border-radius:0;background:none}main:has(.cols)>.brand{display:none}.c-brand{display:block}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) 500px;grid-template-areas:"map head" "map rest";grid-template-rows:auto 1fr;min-height:100vh}
+.c-map{grid-area:map;position:sticky;top:0;align-self:start;height:100vh;padding:12px;box-sizing:border-box}.c-head{grid-area:head;padding:16px 20px 0}.c-rest{grid-area:rest;padding:0 20px 20px}
+.cols.white .c-head,.cols.white .c-rest{background:#fff}#run-map{height:calc(100vh - 64px)!important;margin:6px 0 0!important}}`;
+
+/** The page's three parts, laid out by COLUMN_CSS. With no map it is the plain single column. */
+export function columns(head: string, map: string, rest: string, white = false): string {
+  if (!map) return `${head}\n${rest}`;
+  return `<div class="cols${white ? ' white' : ''}"><div class="c-head"><p class="brand c-brand">BISLEY</p>${head}</div><div class="c-map">${map}</div><div class="c-rest">${rest}</div></div>`;
+}
+
 const LEAFLET = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet';
 
 /** The map's HTML. Empty when there is nothing to place. */

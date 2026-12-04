@@ -8,7 +8,7 @@ import { query } from '../db/index.js';
 import { jwtSecret } from './auth-config.js';
 import { baseUrl } from './mp-tracking.js';
 import { createNotification } from './notifications.js';
-import { itemsBlock, legWords, mapBlock, routeMap, totalWords, type PageMap } from './van-page-map.js';
+import { COLUMN_CSS, columns, itemsBlock, legWords, mapBlock, routeMap, totalWords, type PageMap } from './van-page-map.js';
 import { escapeHtml as escape, longDay } from './van-post.js';
 import { ensureVanRoutes, loadRoute, recordOutcome, saveProof, type RouteView, type StopView } from './van-routes.js';
 
@@ -42,7 +42,7 @@ h1{font-size:22px;margin:4px 0}.brand{font-weight:700;letter-spacing:2px}.drop{b
 p{margin:4px 0}.small{color:#555;font-size:14px}.done{color:#047857;font-weight:700}.failed{color:#b91c1c;font-weight:700}.note{background:#fef3c7;border-radius:8px;padding:10px;font-weight:700}
 input{font-size:16px;padding:10px;width:100%;box-sizing:border-box;margin:8px 0;border:1px solid #bbb;border-radius:8px}label{display:block;font-size:14px;color:#555}.row{display:flex;gap:8px}
 button{flex:1;font-size:16px;font-weight:700;border:0;border-radius:8px;padding:14px;color:#fff;background:#047857}button.no{background:#b91c1c}button.undo{background:#fff;color:#111;border:1px solid #999;padding:8px}a{color:#1d4ed8}
-.go,.snap{display:block;text-align:center;font-size:16px;font-weight:700;border-radius:8px;padding:12px;margin:8px 0;text-decoration:none;cursor:pointer}.go{background:#1d4ed8;color:#fff}.snap{background:#fff;color:#111;border:2px solid #111}.snap.got{border-color:#047857;color:#047857}.snap input{display:none}.shot{display:none;width:100%;border-radius:8px;margin:0 0 8px}</style>
+.go,.snap{display:block;text-align:center;font-size:16px;font-weight:700;border-radius:8px;padding:12px;margin:8px 0;text-decoration:none;cursor:pointer}.go{background:#1d4ed8;color:#fff}.snap{background:#fff;color:#111;border:2px solid #111}.snap.got{border-color:#047857;color:#047857}.snap input{display:none}.shot{display:none;width:100%;border-radius:8px;margin:0 0 8px}${COLUMN_CSS}</style>
 </head><body><main><p class="brand">BISLEY</p>${body}</main>
 <script>
 // A photo is made small in the browser before it is sent, so it goes on a weak signal.
@@ -110,13 +110,11 @@ export function runPage(route: RouteView | null, message = '', map: PageMap | nu
   if (!route) return page('<h1>This link is no longer open</h1><p>The run is finished, or the link is not right. Please contact Bisley.</p>');
   const live = route.status === 'OUT' || route.status === 'DONE';
   const left = route.stops.filter((stop) => !stop.outcome).length;
-  return page(`<h1>${escape(route.name)}</h1>
+  return page(columns(`<h1>${escape(route.name)}</h1>
 <p>Collection ${escape(longDay(route.date) || 'date not set')}<br>Delivery ${escape(route.deliveryDate ? longDay(route.deliveryDate) : 'date not set')}</p>
 ${message ? `<p class="note">${escape(message)}</p>` : ''}
 <p class="small">${live ? (left ? `${left} of ${route.stops.length} drops still to make.` : 'Every drop is marked. Thank you.') : 'Not collected yet.'}</p>
-${totalWords(route) ? `<p class="small">${totalWords(route)}</p>` : ''}
-${mapBlock(map)}
-${route.stops.map((stop, index) => dropCard(stop, index, live)).join('')}`);
+${totalWords(route) ? `<p class="small">${totalWords(route)}</p>` : ''}`, mapBlock(map), route.stops.map((stop, index) => dropCard(stop, index, live)).join('')));
 }
 
 export async function showRun(token: string): Promise<{ status: number; html: string }> {

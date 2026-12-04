@@ -12,7 +12,7 @@ import { baseUrl } from './mp-tracking.js';
 import { createNotification } from './notifications.js';
 import { ukToday } from './van-departure.js';
 import { driverLink } from './van-driver.js';
-import { itemsBlock, legWords, mapBlock, routeMap, totalWords, type PageMap } from './van-page-map.js';
+import { COLUMN_CSS, columns, itemsBlock, legWords, mapBlock, routeMap, totalWords, type PageMap } from './van-page-map.js';
 import { escapeHtml as escape, longDay, mpAddress, mpCopies, mpReplyTo, sendVanEmail } from './van-post.js';
 import { MP_LINK_DAYS, VanRouteError, addStops, loadCandidates, loadKey, loadRoute, updateRoute, type RouteView, type StopItem } from './van-routes.js';
 import { KM_PER_MILE, kmToLine, orderWorth } from './van-trip.js';
@@ -131,7 +131,7 @@ function page(body: string): string {
 <meta name="robots" content="noindex, nofollow"><title>Bisley run dates</title>
 <style>body{margin:0;background:#f1f2f4;color:#111;font:16px/1.5 Arial,sans-serif}main{max-width:480px;margin:24px auto;background:#fff;border-radius:12px;padding:24px}
 h1{font-size:22px;margin:4px 0 8px}.brand{font-weight:700;letter-spacing:2px}label{display:block;margin:14px 0;font-weight:700}input{display:block;margin-top:4px;font-size:16px;padding:8px;width:100%;box-sizing:border-box}
-button{font-size:16px;font-weight:700;background:#111;color:#fff;border:0;border-radius:8px;padding:12px;width:100%}ul{padding-left:0;list-style:none}.error{color:#b91c1c;font-weight:700}.small{color:#666;font-size:14px}</style>
+button{font-size:16px;font-weight:700;background:#111;color:#fff;border:0;border-radius:8px;padding:12px;width:100%}ul{padding-left:0;list-style:none}.error{color:#b91c1c;font-weight:700}.small{color:#666;font-size:14px}${COLUMN_CSS}</style>
 </head><body><main><p class="brand">BISLEY</p>${body}</main></body></html>`;
 }
 
@@ -223,11 +223,9 @@ const directions = (postcode: string) => (postcode
 export function formPage(route: Pick<RouteView, 'name' | 'date' | 'deliveryDate' | 'stops'> & Partial<Pick<RouteView, 'totals'>>, today: string, error = '', map: PageMap | null = null, extras: Extra[] = []): string {
   const from = dayAfter(today);
   const row = 'border-top:1px solid #e5e7eb;padding:6px 0';
-  return page(`<h1>${escape(route.name)}</h1><p>Choose when you will collect and when you will deliver.</p>
+  return page(columns(`<h1>${escape(route.name)}</h1><p>Choose when you will collect and when you will deliver.</p>
 ${error ? `<p class="error">${escape(error)}</p>` : ''}
-${totalWords(route) ? `<p class="small">${totalWords(route)}</p>` : ''}
-${mapBlock(map)}
-<form method="post">
+${totalWords(route) ? `<p class="small">${totalWords(route)}</p>` : ''}`, mapBlock(map), `<form method="post">
 <ul>${route.stops.map((stop, index) => `<li style="${row}"><strong>${escape(dropLines({ stops: [stop] })[0].replace(/^1\./, `${index + 1}.`))}</strong>${legWords(stop) ? ` <span class="small">${legWords(stop)}</span>` : ''}${directions(stop.postcode)}${itemsBlock(stop.items)}${stop.id ? tick('remove', stop.id, 'Ask to remove', Boolean(stop.removalAsked)) : ''}</li>`).join('')}</ul>
 ${extras.length ? `<h2 style="font-size:17px;margin:16px 0 0">Optional extras</h2>
 <ul>${extras.map((extra) => `<li style="${row}"><strong>${escape(`${extra.postcode}, ${count(extra.pieces, 'piece')}, about ${Math.round(extra.weightKg)} kg`)}</strong> <span class="small">${extra.milesOff < 1 ? 'on the route' : `${count(extra.milesOff, 'mile')} off the route`}</span>${directions(extra.postcode)}${itemsBlock(extra.items)}${tick('add', extra.pickListId, 'Add to this run')}</li>`).join('')}</ul>` : ''}
@@ -235,7 +233,7 @@ ${extras.length ? `<h2 style="font-size:17px;margin:16px 0 0">Optional extras</h
 <label>Collection date<input type="date" name="collection" required min="${from}" value="${route.date}"></label>
 <label>Delivery date<input type="date" name="delivery" required min="${from}" value="${route.deliveryDate || ''}"></label>
 <button type="submit">Confirm</button></form>
-<p class="small">Collection is on a weekday the warehouse is open, from tomorrow. We do not deliver on Sundays.</p>`);
+<p class="small">Collection is on a weekday the warehouse is open, from tomorrow. We do not deliver on Sundays.</p>`, true));
 }
 
 export async function showDateRequest(token: string): Promise<{ status: number; html: string }> {

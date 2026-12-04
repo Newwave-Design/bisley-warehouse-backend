@@ -128,8 +128,8 @@ test('the map on MP pages shows the drops and the road, with nothing to edit and
   assert.equal(mapBlock({ ...map, stops: [] }), '')
   const stop = { id: 'a', customerName: 'Sam', phone: '', addressLines: ['1 Test Street'], postcode: 'NP19 7SR', pickListNumber: 'PL-1', items: [{ qty: 1, title: 'Cabinet' }], load: { pieces: 1, weightKg: 30 }, outcome: null, roomOfChoice: false, notes: '' }
   const route = { name: 'Run', date: '2026-12-04', deliveryDate: '2026-12-05', status: 'PLANNED', stops: [stop] } as any
-  assert.ok(runPage(route, '', map).includes('id="run-map"') && !runPage(route).includes('run-map'))
-  assert.ok(formPage(route, '2026-12-01', '', map).includes('id="run-map"') && !formPage(route, '2026-12-01').includes('run-map'))
+  assert.ok(runPage(route, '', map).includes('id="run-map"') && !runPage(route).includes('id="run-map"'))
+  assert.ok(formPage(route, '2026-12-01', '', map).includes('id="run-map"') && !formPage(route, '2026-12-01').includes('id="run-map"'))
 })
 
 test('MP pages show each product with its picture, and the drive to each drop', async () => {
