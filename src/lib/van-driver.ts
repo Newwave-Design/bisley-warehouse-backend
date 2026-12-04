@@ -8,6 +8,7 @@ import { query } from '../db/index.js';
 import { jwtSecret } from './auth-config.js';
 import { baseUrl } from './mp-tracking.js';
 import { createNotification } from './notifications.js';
+import { mapBlock, routeMap, type PageMap } from './van-page-map.js';
 import { escapeHtml as escape, longDay } from './van-post.js';
 import { ensureVanRoutes, loadRoute, recordOutcome, saveProof, type RouteView, type StopView } from './van-routes.js';
 
@@ -98,7 +99,7 @@ ${phone ? `<p><a href="tel:${phone}">${escape(stop.phone)}</a></p>` : ''}
 ${stop.notes ? `<p class="small">${escape(stop.notes)}</p>` : ''}${state}${buttons}</section>`;
 }
 
-export function runPage(route: RouteView | null, message = ''): string {
+export function runPage(route: RouteView | null, message = '', map: PageMap | null = null): string {
   if (!route) return page('<h1>This link is no longer open</h1><p>The run is finished, or the link is not right. Please contact Bisley.</p>');
   const live = route.status === 'OUT' || route.status === 'DONE';
   const left = route.stops.filter((stop) => !stop.outcome).length;
@@ -106,12 +107,13 @@ export function runPage(route: RouteView | null, message = ''): string {
 <p>Collection ${escape(longDay(route.date) || 'date not set')}<br>Delivery ${escape(route.deliveryDate ? longDay(route.deliveryDate) : 'date not set')}</p>
 ${message ? `<p class="note">${escape(message)}</p>` : ''}
 <p class="small">${live ? (left ? `${left} of ${route.stops.length} drops still to make.` : 'Every drop is marked. Thank you.') : 'Not collected yet.'}</p>
+${mapBlock(map)}
 ${route.stops.map((stop, index) => dropCard(stop, index, live)).join('')}`);
 }
 
 export async function showRun(token: string): Promise<{ status: number; html: string }> {
   const route = await routeFor(token);
-  return { status: route ? 200 : 404, html: runPage(route) };
+  return { status: route ? 200 : 404, html: runPage(route, '', route ? await routeMap(route, true) : null) };
 }
 
 export async function answerRun(token: string, input: { stop?: unknown; outcome?: unknown; note?: unknown; received_by?: unknown; photo?: unknown }): Promise<{ status: number; html: string }> {
@@ -119,8 +121,8 @@ export async function answerRun(token: string, input: { stop?: unknown; outcome?
   if (!route) return { status: 404, html: runPage(null) };
   const stop = route.stops.find((entry) => entry.id === String(input.stop || ''));
   const outcome = String(input.outcome || '');
-  if (!stop || !['delivered', 'failed', 'clear'].includes(outcome)) return { status: 400, html: runPage(route, 'That did not work. Try the button again.') };
-  if (route.status !== 'OUT' && route.status !== 'DONE') return { status: 409, html: runPage(route, 'The warehouse has not marked this run as collected yet.') };
+  if (!stop || !['delivered', 'failed', 'clear'].includes(outcome)) return { status: 400, html: runPage(route, 'That did not work. Try the button again.', await routeMap(route, true)) };
+  if (route.status !== 'OUT' && route.status !== 'DONE') return { status: 409, html: runPage(route, 'The warehouse has not marked this run as collected yet.', await routeMap(route, true)) };
   const note = String(input.note || '').replace(/\s+/g, ' ').trim().slice(0, 300);
   if (outcome === 'delivered') {
     await saveProof(stop.id, String(input.received_by || ''), String(input.photo || '')).catch((error) => console.warn('Proof of delivery not saved', error instanceof Error ? error.message : 'failed'));
@@ -131,5 +133,5 @@ export async function answerRun(token: string, input: { stop?: unknown; outcome?
     await createNotification('van_delivery', `Not delivered: ${stop.customerName} (${route.name})`, note || 'The driver gave no reason.', { link: '/van-routes', severity: 'warning' });
   }
   const words = outcome === 'delivered' ? `${stop.customerName}: marked delivered.` : outcome === 'failed' ? `${stop.customerName}: marked not delivered. The warehouse has been told.` : `${stop.customerName}: put back to not yet done.`;
-  return { status: 200, html: runPage(now, words) };
+  return { status: 200, html: runPage(now, words, await routeMap(now, true)) };
 }

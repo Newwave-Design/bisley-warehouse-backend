@@ -10,6 +10,7 @@ import { baseUrl } from './mp-tracking.js';
 import { createNotification } from './notifications.js';
 import { ukToday } from './van-departure.js';
 import { driverLink } from './van-driver.js';
+import { mapBlock, routeMap, type PageMap } from './van-page-map.js';
 import { escapeHtml as escape, longDay, mpAddress, mpCopies, mpReplyTo, sendVanEmail } from './van-post.js';
 import { MP_LINK_DAYS, VanRouteError, loadKey, loadRoute, updateRoute, type RouteView } from './van-routes.js';
 import { isWorkingIsoDay } from './working-days.js';
@@ -144,10 +145,11 @@ async function routeFor(token: string): Promise<string | null> {
 
 const dayAfter = (date: string) => new Date(new Date(`${date}T12:00:00Z`).getTime() + 864e5).toJSON().slice(0, 10);
 
-export function formPage(route: Pick<RouteView, 'name' | 'date' | 'deliveryDate' | 'stops'>, today: string, error = ''): string {
+export function formPage(route: Pick<RouteView, 'name' | 'date' | 'deliveryDate' | 'stops'>, today: string, error = '', map: PageMap | null = null): string {
   const from = dayAfter(today);
   return page(`<h1>${escape(route.name)}</h1><p>Choose when you will collect and when you will deliver.</p>
 ${error ? `<p class="error">${escape(error)}</p>` : ''}
+${mapBlock(map)}
 <ul>${dropLines(route).map((line) => `<li>${escape(line)}</li>`).join('')}</ul>
 <form method="post"><label>Collection date<input type="date" name="collection" required min="${from}" value="${route.date}"></label>
 <label>Delivery date<input type="date" name="delivery" required min="${from}" value="${route.deliveryDate || ''}"></label>
@@ -157,7 +159,10 @@ ${error ? `<p class="error">${escape(error)}</p>` : ''}
 
 export async function showDateRequest(token: string): Promise<{ status: number; html: string }> {
   const id = await routeFor(token);
-  return id ? { status: 200, html: formPage(await loadRoute(id), ukToday()) } : gone();
+  if (!id) return gone();
+  const route = await loadRoute(id);
+  // Postcodes only on this page: names and addresses wait for the run sheet.
+  return { status: 200, html: formPage(route, ukToday(), '', await routeMap(route, false)) };
 }
 
 /** Why the two dates cannot be taken; empty when they can. */
@@ -175,7 +180,10 @@ export async function answerDateRequest(token: string, collection: string, deliv
   const id = await routeFor(token);
   if (!id) return gone();
   const problem = dateProblem(collection, delivery, ukToday());
-  if (problem) return { status: 400, html: formPage(await loadRoute(id), ukToday(), problem) };
+  if (problem) {
+    const route = await loadRoute(id);
+    return { status: 400, html: formPage(route, ukToday(), problem, await routeMap(route, false)) };
+  }
   const before = await loadRoute(id);
   const told = before.stops.filter((stop) => stop.contact.status === 'told' || stop.contact.status === 'confirmed').length;
   const moved = before.date !== collection || before.deliveryDate !== delivery;

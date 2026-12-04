@@ -1,0 +1,72 @@
+/**
+ * The map on the pages MP opens from an email: the run as the planning page draws it (the warehouse, the road out, a
+ * numbered pin for every drop), to look at only. It carries places and labels, never an order's value.
+ */
+import { geocodePostcodes, roadShape } from './drive-times.js';
+import { depotPlace, type RouteView } from './van-routes.js';
+
+export interface PageMap {
+  depot: { lat: number; lng: number };
+  stops: { lat: number; lng: number; drop: number; label: string }[];
+  line: [number, number][];
+  /** False when the line only joins the drops: it is drawn dashed, as on the planning page. */
+  roads: boolean;
+}
+
+const LEAFLET = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet';
+
+/** The map's HTML. Empty when there is nothing to place. */
+export function mapBlock(map: PageMap | null): string {
+  if (!map || !map.stops.length) return '';
+  // "<" is written as a code so nothing in a label can end the script.
+  const data = JSON.stringify(map).replace(/</g, '\\u003c');
+  return `<link rel="stylesheet" href="${LEAFLET}.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<div id="run-map" style="display:none;height:360px;border-radius:12px;margin:12px 0;background:#e5e7eb"></div>
+<script src="${LEAFLET}.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>
+(function () {
+  if (!window.L) return;
+  var run = ${data};
+  // The box stays hidden if the map's code could not be fetched.
+  document.getElementById('run-map').style.display = 'block';
+  var map = L.map('run-map', { scrollWheelZoom: false });
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
+  function pin(label, background) {
+    return L.divIcon({ className: '', iconSize: [24, 24], iconAnchor: [12, 12],
+      html: '<span style="display:flex;width:24px;height:24px;align-items:center;justify-content:center;border-radius:12px;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.45);color:#fff;font:600 11px system-ui;background:' + background + '">' + label + '</span>' });
+  }
+  L.polyline(run.line, { color: '#2563eb', weight: 4, opacity: 0.8, dashArray: run.roads ? null : '6 8', interactive: false }).addTo(map);
+  var bounds = L.latLngBounds([[run.depot.lat, run.depot.lng]]);
+  run.stops.forEach(function (stop) {
+    var note = document.createElement('span');
+    note.textContent = 'Drop ' + stop.drop + (stop.label ? ': ' + stop.label : '');
+    L.marker([stop.lat, stop.lng], { icon: pin(String(stop.drop), '#2563eb') }).bindTooltip(note).addTo(map);
+    bounds.extend([stop.lat, stop.lng]);
+  });
+  L.marker([run.depot.lat, run.depot.lng], { icon: pin('W', '#111827'), zIndexOffset: 1000 }).bindTooltip('Warehouse').addTo(map);
+  run.line.forEach(function (point) { bounds.extend(point); });
+  map.fitBounds(bounds, { padding: [20, 20] });
+})();
+</script>`;
+}
+
+/**
+ * Where a run's drops are, with the road between them. `names` adds the customer's name to each pin; without it a pin
+ * says only its postcode, for the page that is sent before the run sheet. Null when it cannot be worked out: the page
+ * is shown without a map.
+ */
+export async function routeMap(route: Pick<RouteView, 'stops'>, names: boolean): Promise<PageMap | null> {
+  try {
+    const [depot, places] = await Promise.all([depotPlace(), geocodePostcodes(route.stops.map((stop) => stop.postcode))]);
+    const stops = route.stops.flatMap((stop, index) => {
+      const place = places.get(stop.postcode);
+      return place ? [{ lat: place.lat, lng: place.lng, drop: index + 1, label: [names ? stop.customerName : '', stop.postcode].filter(Boolean).join(', ') }] : [];
+    });
+    if (!stops.length) return null;
+    const shape = await roadShape([depot, ...stops]);
+    return { depot: { lat: depot.lat, lng: depot.lng }, stops, line: shape.line as [number, number][], roads: shape.roads };
+  } catch (error) {
+    console.warn('The run map could not be made:', error instanceof Error ? error.message : error);
+    return null;
+  }
+}

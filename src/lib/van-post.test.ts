@@ -113,3 +113,21 @@ test('the driver page lists every drop with directions and a photo button', asyn
   assert.equal(html.split('maps/dir/?api=1&destination=1%20Test%20Street%2C%20Newport%2C%20NP19%207SR').length - 1, 1)
   assert.equal(html.split('<span>Take photo</span><input type="file" accept="image/*" capture="environment">').length - 1, 1)
 })
+
+test('the map on MP pages shows the drops and the road, with nothing to edit and no money', async () => {
+  const { mapBlock } = await import('./van-page-map.js')
+  const { runPage } = await import('./van-driver.js')
+  const { formPage } = await import('./van-schedule.js')
+  const map = { depot: { lat: 51.7, lng: -3 }, stops: [{ lat: 51.6, lng: -2.9, drop: 1, label: 'Sam </script>, NP19 7SR' }], line: [[51.7, -3], [51.6, -2.9]] as [number, number][], roads: true }
+  const html = mapBlock(map)
+  assert.ok(html.includes('id="run-map"') && html.includes('"drop":1'))
+  // A label cannot close the script, and the map has no way to change the run.
+  assert.equal(html.split('</script>').length - 1, 2)
+  assert.ok(!/£|draggable|contenteditable|<form|<button|fetch\(/i.test(html))
+  assert.equal(mapBlock(null), '')
+  assert.equal(mapBlock({ ...map, stops: [] }), '')
+  const stop = { id: 'a', customerName: 'Sam', phone: '', addressLines: ['1 Test Street'], postcode: 'NP19 7SR', pickListNumber: 'PL-1', items: [{ qty: 1, title: 'Cabinet' }], load: { pieces: 1, weightKg: 30 }, outcome: null, roomOfChoice: false, notes: '' }
+  const route = { name: 'Run', date: '2026-12-04', deliveryDate: '2026-12-05', status: 'PLANNED', stops: [stop] } as any
+  assert.ok(runPage(route, '', map).includes('id="run-map"') && !runPage(route).includes('run-map'))
+  assert.ok(formPage(route, '2026-12-01', '', map).includes('id="run-map"') && !formPage(route, '2026-12-01').includes('run-map'))
+})
