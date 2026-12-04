@@ -10,6 +10,7 @@ import { shareReads, stepTimer } from './share-reads.js';
 import { sendCustomerUpdate } from './van-updates.js';
 import { getPool, query } from '../db/index.js';
 import { ensureDeliveryServiceColumns } from './delivery-services.js';
+import { vanPrice } from './van-price.js';
 import { cleanPostcode, driveFactor, driveMatrix, ensureDriveTimeTables, estimateDrive, geocodePostcodes, roadShape, type DriveMatrix, type DriveSource, type Place } from './drive-times.js';
 import { getDeliveryDues } from './delivery-due.js';
 import { computeBoxHolds } from './box-holds.js';
@@ -301,6 +302,8 @@ export interface RouteView {
     km: number;
     /** Out to every drop and back to the warehouse. */
     roundKm: number;
+    /** The drop furthest from the warehouse by road, and what the run costs: £2 a mile to it plus £20 a drop. Warehouse desk only. */
+    vanPrice: { furthestMiles: number; price: number };
     finish: string;
     overMinutes: number;
     spareMinutes: number;
@@ -713,6 +716,8 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
     });
     // The drive home from the last drop, for the miles there and back.
     const roundKm = km + (at ? matrix.km[at][0] : 0);
+    const furthestKm = Math.max(0, ...order.map((point) => matrix.km[0][point]).filter(Number.isFinite));
+    const runPrice = vanPrice(furthestKm, stopViews.length);
     const load = addLoads(stopViews.map((stop) => stop.load));
     const fit = fitInVan(van, load);
     const warnings = [...fit.reasons];
@@ -755,6 +760,7 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
         breakMinutes: timing.breakMinutes,
         km: Math.round(km),
         roundKm: Math.round(roundKm),
+        vanPrice: runPrice,
         finish: clockTime(timing.finish),
         overMinutes: Math.round(timing.overMinutes),
         spareMinutes: Math.round(timing.spareMinutes),

@@ -17,6 +17,8 @@ import { refuseStop } from '../../lib/van-refuse.js';
 import { HEAVY_KG, LUTON } from '../../lib/van-planner.js';
 import { driveProvider } from '../../lib/drive-times.js';
 
+import { withoutVanPrice } from '../../lib/van-price.js';
+
 const router = express.Router();
 router.use(authMiddleware);
 
@@ -41,7 +43,9 @@ function handle(work: (req: AuthRequest, res: Response) => Promise<unknown>) {
   return async (req: AuthRequest, res: Response) => {
     try {
       const body = await work(req, res);
-      if (!res.headersSent) res.json(body);
+      // The shared internal token (the customer desk and the bot) never gets what a van run costs, as with order values.
+      const deskUser = Boolean(req.user?.id) && String(req.user!.id) !== '1';
+      if (!res.headersSent) res.json(deskUser ? body : withoutVanPrice(body));
     } catch (error) {
       if (error instanceof VanRouteError) return res.status(error.status).json({ error: error.message });
       console.error('Van routes error:', error);

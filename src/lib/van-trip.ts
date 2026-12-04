@@ -8,6 +8,7 @@ import { getOrderValues, rootMedusaOrderId } from './order-values.js';
 import { DEFAULT_SHIFT, LUTON, addLoads, bestOrder, clockTime, fitInVan, formatDuration, routeTiming, unloadMinutes } from './van-planner.js';
 import { VanRouteError, depotPlace, loadCandidates, type Candidate } from './van-routes.js';
 import { getDeliveryDues } from './delivery-due.js';
+import { vanPrice } from './van-price.js';
 
 export const KM_PER_MILE = 1.609344;
 export const MAX_TRIP_STOPS = 60;
@@ -237,6 +238,7 @@ export async function planTrip(input: { pick_list_ids?: unknown; day_hours?: unk
   totalKm += toEndKm;
   // There and back: from the end of the run (the destination, or the last drop) home to the warehouse.
   const homeFrom = endAt || at;
+  const runPrice = vanPrice(Math.max(0, ...sequence.map((point) => matrix.km[0][point]).filter(Number.isFinite)), stops.length);
   const roundKm = totalKm + (homeFrom ? matrix.km[homeFrom][0] : 0);
   const shape = await roadShape([depot, ...stops, ...(end ? [end] : [])]);
   mark('roadLine');
@@ -257,6 +259,7 @@ export async function planTrip(input: { pick_list_ids?: unknown; day_hours?: unk
       miles: miles(totalKm),
       toEndMiles: endAt ? miles(toEndKm) : null,
       roundMiles: miles(roundKm),
+      vanPrice: runPrice,
       driveMinutes: Math.round(timing.driveMinutes),
       unloadMinutes: Math.round(timing.unloadMinutes),
       breakMinutes: timing.breakMinutes,
