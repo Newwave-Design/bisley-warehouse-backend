@@ -223,7 +223,9 @@ export function collectionSubject(input: CollectionRequest): string {
 
 /** The collection request: address and contact, orders, preferred date and time, weight, vehicle. */
 export function collectionText(input: CollectionRequest): string {
-  const lead = input.kind === 'more'
+  const lead = input.kind === 'more' && input.orderNumbers
+    ? `Please add these Bisley orders to the collection already booked for ${longDay(input.collectionOn)} at ${COLLECTION_TIME}.`
+    : input.kind === 'more'
     ? `More Bisley orders to collect on the same collection. These are in addition to the earlier request sent ${longDay(input.date)}.`
     : input.kind === 'again'
       ? 'This collection request is being sent again. If you already have it, nothing has changed.'
@@ -276,6 +278,50 @@ export async function collectionAlreadyRequested(collectionOn: string, orderNumb
   );
   const asked = found.rows.map((row: { subject: string }) => row.subject).join(' ');
   return orderNumbers.filter((number) => asked.includes(number));
+}
+
+/**
+ * The collection still to come: the earliest asked-for day that is after today, or today before the collection time.
+ * Days are YYYY-MM-DD; now is the London date and hour.
+ */
+export function pickCurrentCollection(days: string[], now: { date: string; hour: number }): string | null {
+  const open = [...new Set(days)].filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day) && (day > now.date || (day === now.date && now.hour < 16))).sort();
+  return open[0] || null;
+}
+
+function londonNow(): { date: string; hour: number } {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' })
+    .formatToParts(new Date()).map((part) => [part.type, part.value]));
+  return { date: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour) };
+}
+
+/** The SGK collection still to come that was asked for (by a day's list or a collection request), or null. */
+export async function currentCollection(): Promise<string | null> {
+  await ensureSgkSendTables();
+  const now = londonNow();
+  const lists = await query(`SELECT DISTINCT to_char(collection_on, 'YYYY-MM-DD') AS day FROM sgk_sends WHERE collections_sent AND collection_on >= $1::date`, [now.date]);
+  const asked = await query(`SELECT subject FROM sgk_mail_log WHERE ok AND kind = 'collection' AND created_at > NOW() - INTERVAL '14 days'`);
+  const days = [
+    ...(lists.rows as { day: string }[]).map((row) => row.day),
+    ...(asked.rows as { subject: string }[]).map((row) => row.subject.match(/\[(\d{4}-\d{2}-\d{2})\]/)?.[1] || ''),
+  ];
+  return pickCurrentCollection(days, now);
+}
+
+/** Tells SGK collections that more orders join a collection already booked. Logged, sent or not. */
+export async function emailAddedToCollection(input: { collectionOn: string; orderNumbers: string[]; kg: number; by: string }): Promise<{ to: string }> {
+  await ensureSgkSendTables();
+  const request: CollectionRequest = { date: londonNow().date, orders: input.orderNumbers.length, kg: input.kg, unweighed: 0, collectionOn: input.collectionOn, kind: 'more', orderNumbers: input.orderNumbers };
+  const subject = collectionSubject(request);
+  const entry = { date: request.date, sendId: null, kind: 'collection' as const, subject, by: input.by };
+  try {
+    const sent = await emailCollectionRequest(request);
+    await logMail({ ...entry, recipient: sent.to, ok: true, providerId: sent.id });
+    return { to: sent.to };
+  } catch (error) {
+    await logMail({ ...entry, recipient: SGK_COLLECTIONS, ok: false, error: error instanceof Error ? error.message : 'failed' });
+    throw error;
+  }
 }
 
 /** Sends the collection request to SGK collections. */

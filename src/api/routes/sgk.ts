@@ -17,8 +17,9 @@ import { attachPackaging } from '../../lib/pick-list-packaging.js';
 import { SGK_COLUMNS, sgkCsv, sgkDriverNotes, sgkItems, sgkRows, shopOrderNumber, sgkOrderNo, type SgkPiece, type SgkRow } from '../../lib/sgk.js';
 import { ensureDeliveryServiceColumns, setNextDay, setRoomOfChoice } from '../../lib/delivery-services.js';
 import { MAX_LABEL_PDF_BYTES, cleanFileName, cleanLabelUpload, deleteLabelFile, labelCountsByOrder, unassignedJobsByDay, labelFilePdf, labelFileZpl, labelJobsForDay, labelJobsForOrder, labelPagesByDay, saveLabelZpl, labelFilesByDay, looksLikePdf, saveLabelFile } from '../../lib/sgk-label-files.js';
-import { apiSendsFor, apiSentPickListIds, claimSgkApiSend, fetchSgkLabels, labelCountProblem, postSgkOrder, recordSgkApiSend, recordSgkLabels, sgkApiConfigured, sgkSendRefusal } from '../../lib/sgk-api-send.js';
+import { apiSendsFor, apiSentPickListIds, setSgkApiCollection, claimSgkApiSend, fetchSgkLabels, labelCountProblem, postSgkOrder, recordSgkApiSend, recordSgkLabels, sgkApiConfigured, sgkSendRefusal } from '../../lib/sgk-api-send.js';
 import { sgkApiOrder, sgkApiProblems } from '../../lib/sgk-api.js';
+import { currentCollection, emailAddedToCollection } from '../../lib/sgk-mail.js';
 import { SgkMailError, batchFileName, batchesForDay, csvWeight, joinBatchCsvs, emailCsvToSgk, listDays, longDay, mailText, nextBatchNo, nextWorkingDay, resend, saveBatch, savedFile, sendCollectionForBatch, requestCollection, collectionAlreadyRequested } from '../../lib/sgk-mail.js';
 
 const router = express.Router();
@@ -161,12 +162,13 @@ async function loadConsignments(filter: { view?: string; pickListIds?: string[] 
   return list;
 }
 
-/** GET /api/sgk/queue?view=queued|sent|all */
+/** GET /api/sgk/queue?view=queued|sent|all. currentCollection: the SGK collection still to come (YYYY-MM-DD), or null. */
 router.get('/queue', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
     const view = String(req.query.view || 'queued');
     const consignments = await loadConsignments({ view });
-    return res.json({ consignments: consignments.map((consignment) => ({ ...consignment, rows: exportRows([consignment]) })), columns: SGK_COLUMNS });
+    const collectionOn = await currentCollection().catch(() => null);
+    return res.json({ consignments: consignments.map((consignment) => ({ ...consignment, rows: exportRows([consignment]) })), columns: SGK_COLUMNS, currentCollection: collectionOn });
   } catch (error) {
     console.error('SGK queue failed', error instanceof Error ? error.message : 'query failed');
     return res.status(500).json({ error: 'Could not load the SGK queue' });
@@ -439,6 +441,8 @@ export type SgkApiSendResult = {
   boxes?: number;
   /** Set when SGK's labels do not match the planned cartons, or none came. */
   labelProblem?: string | null;
+  /** Total box weight sent to SGK. */
+  kg?: number;
 };
 
 /** Gets SGK's label PDF for a booked order and keeps it under today's day, replacing an earlier copy. */
@@ -516,7 +520,8 @@ export async function sendQueuedToSgkApi(pickListIds: string[], by: string): Pro
     done.push(...(await markQueuedSent([pickListId], stamp())));
     // A 202 (SGK still booking it) has no labels yet: Get labels fetches them later.
     const labels = await pullSgkLabels(pickListId, by).catch(() => ({ labelFileId: null, labelCount: 0, boxes, labelProblem: 'Could not get the labels from SGK' }));
-    results.push({ pickListId, orderNo, sent: true, problems: [], ...labels });
+    const kg = order.items.flatMap((item) => item.boxes).reduce((sum, box) => sum + (box.weightKg || 0), 0);
+    results.push({ pickListId, orderNo, sent: true, problems: [], kg, ...labels });
   }
   return { results, done };
 }
@@ -528,8 +533,20 @@ router.post('/api-send', authMiddleware, async (req: AuthRequest, res: Response)
   if (!sgkApiConfigured()) return res.status(503).json({ error: 'SGK API is not set up' });
   try {
     const by = actorName(req.user);
+    // Add to current collection: the orders join the collection already booked, and SGK collections is told.
+    const collectionOn = req.body?.addToCollection === true ? await currentCollection() : null;
+    if (req.body?.addToCollection === true && !collectionOn) return res.status(409).json({ error: 'There is no SGK collection still to come' });
     const { results, done } = await sendQueuedToSgkApi(pickListIds, by);
-    res.json({ sent: done.length, results });
+    let collection: { collectionOn: string; to: string | null; error: string | null } | null = null;
+    const joined = results.filter((result) => result.sent);
+    if (collectionOn && joined.length) {
+      await setSgkApiCollection(joined.map((result) => result.pickListId), collectionOn);
+      const kg = joined.reduce((sum, result) => sum + (result.kg || 0), 0);
+      collection = await emailAddedToCollection({ collectionOn, orderNumbers: joined.map((result) => result.orderNo), kg, by })
+        .then((sent) => ({ collectionOn, to: sent.to, error: null }))
+        .catch((error) => ({ collectionOn, to: null, error: error instanceof Error ? error.message : 'failed' }));
+    }
+    res.json({ sent: done.length, results, collection });
     await finishSent(done, by, String(req.user?.id || ''));
   } catch (error) {
     console.error('SGK API send failed', error instanceof Error ? error.message : 'failed');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SgkMailError, batchFileName, collectionSubject, collectionText, collectionsRecipient, csvWeight, emailCollectionRequest, emailCsvToSgk, joinBatchCsvs, longDay, mailText, nextWorkingDay, sgkRecipient } from './sgk-mail.js';
+import { SgkMailError, batchFileName, collectionSubject, collectionText, collectionsRecipient, csvWeight, pickCurrentCollection, emailCollectionRequest, emailCsvToSgk, joinBatchCsvs, longDay, mailText, nextWorkingDay, sgkRecipient } from './sgk-mail.js';
 
 const HEADER = 'Order_No,Del_Name,Item_Qty,Item_Wgt';
 
@@ -124,3 +124,19 @@ test('the CSV goes to operations and the request to collections, and a refusal i
     }
   }
 });
+
+test('the current collection is the earliest one still to come; today counts until 4pm', () => {
+  const days = ['2026-12-03', '2026-12-04', '2026-12-05']
+  assert.equal(pickCurrentCollection(days, { date: '2026-12-04', hour: 15 }), '2026-12-04')
+  assert.equal(pickCurrentCollection(days, { date: '2026-12-04', hour: 16 }), '2026-12-05')
+  assert.equal(pickCurrentCollection(['2026-12-03', ''], { date: '2026-12-04', hour: 9 }), null)
+})
+
+test('adding to a booked collection names the collection and the order numbers', () => {
+  const request = { date: '2026-12-05', orders: 1, kg: 42, unweighed: 0, collectionOn: '2026-12-05', kind: 'more' as const, orderNumbers: ['000416OV'] }
+  const text = collectionText(request)
+  assert.match(text, /^Please add these Bisley orders to the collection already booked for Saturday 5 December 2026 at 4:00pm\./)
+  assert.match(text, /Order numbers: 000416OV/)
+  assert.doesNotMatch(text, /£/)
+  assert.equal(collectionSubject(request), 'Additional collection: 1 order, Saturday 5 December 2026 4:00pm [2026-12-05] 000416OV')
+})

@@ -142,6 +142,7 @@ export function ensureSgkApiTable(): Promise<void> {
       .then(() => query(`ALTER TABLE sgk_api_sends ADD COLUMN IF NOT EXISTS boxes INTEGER`))
       .then(() => query(`ALTER TABLE sgk_api_sends ADD COLUMN IF NOT EXISTS label_count INTEGER`))
       .then(() => query(`ALTER TABLE sgk_api_sends ADD COLUMN IF NOT EXISTS label_file_id UUID`))
+      .then(() => query(`ALTER TABLE sgk_api_sends ADD COLUMN IF NOT EXISTS collection_on DATE`))
       .then(() => query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_sgk_api_sends_order_no ON sgk_api_sends (order_no) WHERE status IN ('sending', 'booked')`))
       .then(() => undefined)
       .catch((error) => {
@@ -202,6 +203,11 @@ export async function claimSgkApiSend(pickListId: string, orderNo: string, by: s
     if ((error as { code?: string })?.code === '23505') return false;
     throw error;
   }
+}
+
+/** The SGK collection (day) these orders were added to. */
+export async function setSgkApiCollection(pickListIds: string[], collectionOn: string): Promise<void> {
+  await query(`UPDATE sgk_api_sends SET collection_on = $2, updated_at = NOW() WHERE pick_list_id = ANY($1::uuid[])`, [pickListIds, collectionOn]);
 }
 
 export async function recordSgkLabels(pickListId: string, labels: { count: number; fileId: string }): Promise<void> {
