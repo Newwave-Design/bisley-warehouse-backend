@@ -1821,7 +1821,8 @@ export async function departRoute(id: string, input: { force?: boolean }, actor:
   if (!route.stops.length) throw new VanRouteError(409, `${route.name} has no stops.`);
   if (route.departBlock) throw new VanRouteError(409, route.departBlock);
   const orders = route.stops.filter((stop) => stop.kind === 'order' && stop.pickListId);
-  const open = orders.filter((stop) => OPEN_STATUSES.includes(String(stop.orderStatus)));
+  // A packed order with its label printed is still waiting to go: it ships with the van.
+  const open = orders.filter((stop) => OPEN_STATUSES.includes(String(stop.orderStatus)) || stop.orderStatus === 'LABEL_PRINTED');
   const unpicked = open.filter((stop) => !stop.picked);
   if (unpicked.length && !input.force) {
     throw new VanRouteError(409, `${unpicked.length === 1 ? 'One order is' : `${unpicked.length} orders are`} not picked yet: ${unpicked.map((stop) => stop.pickListNumber).join(', ')}. Pick ${unpicked.length === 1 ? 'it' : 'them'}, take ${unpicked.length === 1 ? 'it' : 'them'} off the van, or send force to ship anyway.`);
@@ -1849,11 +1850,17 @@ export async function departRoute(id: string, input: { force?: boolean }, actor:
   } catch (error) {
     console.warn('Making the van tracking links failed', error instanceof Error ? error.message : 'failed');
   }
+  // The shop and stock are told after the answer: one order at a time with the shop takes minutes on a full van.
+  void tellShopVanLeft(shipped, userId);
+  return { shipped, skipped: orders.filter((stop) => !open.includes(stop)).map((stop) => stop.pickListNumber) };
+}
+
+async function tellShopVanLeft(shipped: string[], userId: string): Promise<void> {
   for (const pickListId of shipped) {
-    await fulfillPickListInMedusa(pickListId).catch((error) => console.warn('Fulfilling the van order failed', error instanceof Error ? error.message : 'failed'));
+    const result = await fulfillPickListInMedusa(pickListId).catch((error) => ({ ok: false, error: error instanceof Error ? error.message : 'failed' }));
+    if (!result.ok) console.warn('Fulfilling the van order failed', pickListId, 'error' in result ? result.error : '');
   }
   await takeStockForShippedLists(shipped, userId).catch((error) => console.warn('Removing van stock failed', error instanceof Error ? error.message : 'failed'));
-  return { shipped, skipped: orders.filter((stop) => !open.includes(stop)).map((stop) => stop.pickListNumber) };
 }
 
 /** Records a drop as delivered or failed once the van is out. The van is finished when every stop has an outcome. */
