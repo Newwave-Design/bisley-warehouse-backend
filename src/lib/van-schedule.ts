@@ -151,7 +151,7 @@ export function formPage(route: Pick<RouteView, 'name' | 'date' | 'deliveryDate'
 ${error ? `<p class="error">${escape(error)}</p>` : ''}
 ${totalWords(route) ? `<p class="small">${totalWords(route)}</p>` : ''}
 ${mapBlock(map)}
-<ul>${route.stops.map((stop, index) => `<li style="border-top:1px solid #e5e7eb;padding:6px 0"><strong>${escape(dropLines({ stops: [stop] })[0].replace(/^1\./, `${index + 1}.`))}</strong>${legWords(stop) ? ` <span class="small">${legWords(stop)}</span>` : ''}${itemsBlock(stop.items)}</li>`).join('')}</ul>
+<ul>${route.stops.map((stop, index) => `<li style="border-top:1px solid #e5e7eb;padding:6px 0"><strong>${escape(dropLines({ stops: [stop] })[0].replace(/^1\./, `${index + 1}.`))}</strong>${legWords(stop) ? ` <span class="small">${legWords(stop)}</span>` : ''}${stop.postcode ? ` <a class="small" style="color:#1d4ed8" target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(stop.postcode)}">Directions</a>` : ''}${itemsBlock(stop.items)}</li>`).join('')}</ul>
 <form method="post"><label>Collection date<input type="date" name="collection" required min="${from}" value="${route.date}"></label>
 <label>Delivery date<input type="date" name="delivery" required min="${from}" value="${route.deliveryDate || ''}"></label>
 <button type="submit">Confirm these dates</button></form>

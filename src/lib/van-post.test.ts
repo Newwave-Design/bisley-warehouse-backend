@@ -170,3 +170,12 @@ test('each product on MP pages gives its size and weight where known', async () 
   assert.equal(sizeWords({ ...item, weightKg: null, heightMm: null }), '')
   assert.ok(itemsBlock([item]).includes('W 470 x D 622 x H 711 mm'))
 })
+
+test('each row on the dates page links to directions for its postcode only', async () => {
+  const { formPage } = await import('./van-schedule.js')
+  const stop = { id: 'a', customerName: 'Sam', addressLines: ['1 Test Street'], postcode: 'NP19 7SR', items: [], load: { pieces: 1, weightKg: 30 } }
+  const html = formPage({ name: 'Run', date: '2026-12-04', deliveryDate: '', stops: [stop, { ...stop, postcode: '' }] } as any, '2026-12-01')
+  assert.equal(html.split('google.com/maps/dir/?api=1&destination=NP19%207SR').length - 1, 1)
+  assert.equal(html.split('>Directions</a>').length - 1, 1)
+  assert.ok(!html.includes('Test%20Street') && !html.includes('Sam'))
+})
