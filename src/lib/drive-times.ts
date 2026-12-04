@@ -107,15 +107,22 @@ export async function geocodePostcodes(postcodes: string[]): Promise<Map<string,
       });
       if (!response.ok) throw new Error(`postcodes.io answered ${response.status}`);
       const body = (await response.json()) as { result?: { query: string; result: { latitude: number; longitude: number } | null }[] };
+      const found = new Map<string, { latitude: number; longitude: number } | null>();
       for (const entry of body.result || []) {
         const postcode = cleanPostcode(entry.query);
-        if (!postcode) continue;
+        if (!postcode || found.has(postcode)) continue;
         const hit = (entry.result && Number.isFinite(entry.result.latitude) && Number.isFinite(entry.result.longitude) ? entry.result : null) ?? (await retiredPostcode(postcode));
         if (hit) places.set(postcode, { lat: hit.latitude, lng: hit.longitude });
+        found.set(postcode, hit);
+      }
+      // Kept in one write, not one per postcode.
+      if (found.size) {
+        const rows = [...found];
         await query(
-          `INSERT INTO van_geocodes (postcode, lat, lng, found) VALUES ($1, $2, $3, $4)
+          `INSERT INTO van_geocodes (postcode, lat, lng, found)
+           SELECT * FROM unnest($1::text[], $2::double precision[], $3::double precision[], $4::boolean[])
            ON CONFLICT (postcode) DO UPDATE SET lat = EXCLUDED.lat, lng = EXCLUDED.lng, found = EXCLUDED.found, fetched_at = NOW()`,
-          [postcode, hit?.latitude ?? null, hit?.longitude ?? null, Boolean(hit)],
+          [rows.map(([postcode]) => postcode), rows.map(([, hit]) => hit?.latitude ?? null), rows.map(([, hit]) => hit?.longitude ?? null), rows.map(([, hit]) => Boolean(hit))],
         );
       }
     } catch (error) {
@@ -250,15 +257,22 @@ export async function driveMatrix(places: Place[]): Promise<DriveMatrix> {
             const origins = fromKeys.map((key) => index.get(key)!);
             const destinations = toKeys.map((key) => index.get(key)!);
             const pairs = provider === 'google' ? await googleMatrix(origins, destinations) : await orsMatrix(origins, destinations);
+            const fresh = new Map<string, { from: string; to: string; seconds: number; metres: number }>();
             for (const pair of pairs) {
               const from = fromKeys[pair.from];
               const to = toKeys[pair.to];
               if (!from || !to || from === to) continue;
               cache.set(`${from}>${to}`, { seconds: pair.seconds, metres: pair.metres, source: provider });
+              fresh.set(`${from}>${to}`, { from, to, seconds: pair.seconds, metres: pair.metres });
+            }
+            // One write for the block, not one per pair: a new drop on a long run brings dozens of pairs.
+            if (fresh.size) {
+              const rows = [...fresh.values()];
               await query(
-                `INSERT INTO van_drive_times (from_key, to_key, seconds, metres, source) VALUES ($1, $2, $3, $4, $5)
+                `INSERT INTO van_drive_times (from_key, to_key, seconds, metres, source)
+                 SELECT f, t, s, m, $5::text FROM unnest($1::text[], $2::text[], $3::double precision[], $4::double precision[]) AS x(f, t, s, m)
                  ON CONFLICT (from_key, to_key) DO UPDATE SET seconds = EXCLUDED.seconds, metres = EXCLUDED.metres, source = EXCLUDED.source, fetched_at = NOW()`,
-                [from, to, pair.seconds, pair.metres, provider],
+                [rows.map((row) => row.from), rows.map((row) => row.to), rows.map((row) => row.seconds), rows.map((row) => row.metres), provider],
               );
             }
           }

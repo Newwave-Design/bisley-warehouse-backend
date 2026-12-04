@@ -625,8 +625,14 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
   const allDrops = new Map<string, Drop>((stops.rows as any[]).map((row) => [row.id, dropOf(row)]));
   const places = await geocodePostcodes([...allDrops.values()].map((drop) => drop.postcode));
 
+  // Each van's drive times are worked out at the same time, not one van after another.
+  const matrices = await Promise.all((routes.rows as any[]).map((row) => {
+    const located = (stops.rows as any[]).filter((stop) => stop.route_id === row.id && places.has(allDrops.get(stop.id)!.postcode));
+    return driveMatrix([depot, ...located.map((stop) => places.get(allDrops.get(stop.id)!.postcode)!)]);
+  }));
+
   const views: RouteView[] = [];
-  for (const row of routes.rows as any[]) {
+  for (const [routeIndex, row] of (routes.rows as any[]).entries()) {
     const date = (row.date_text || '') as string;
     const runDelivery = date && row.delivery_text && row.delivery_text > date ? (row.delivery_text as string) : null;
     const van = vanOf(row);
@@ -637,7 +643,7 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
     const mine = (stops.rows as any[]).filter((stop) => stop.route_id === row.id);
     const located = mine.filter((stop) => places.has(allDrops.get(stop.id)!.postcode));
     // Point 0 is the warehouse, then each stop that has a place on the map, in route order.
-    const matrix: DriveMatrix = await driveMatrix([depot, ...located.map((stop) => places.get(allDrops.get(stop.id)!.postcode)!)]);
+    const matrix: DriveMatrix = matrices[routeIndex];
     const pointOf = new Map(located.map((stop, i) => [stop.id, i + 1]));
     const serviceOf = new Map<number, number>();
     const stopViews: StopView[] = mine.map((stop, i) => {
@@ -766,18 +772,20 @@ export async function loadMap(filter: { from?: string; to?: string; all?: boolea
   const candidates = open.filter((candidate) => candidate.inStock);
   const places = await geocodePostcodes([...routes.flatMap((route) => route.stops.map((stop) => stop.postcode)), ...candidates.map((candidate) => candidate.postcode)]);
   const notes = new Set<string>();
-  const vans = [];
-  for (const route of routes) {
-    const stops = route.stops.flatMap((stop, index) => {
-      const place = places.get(stop.postcode);
-      return place ? [{ id: stop.id, drop: index + 1, ...place, customerName: stop.customerName, pickListNumber: stop.pickListNumber, postcode: stop.postcode, arrive: stop.timing?.arrive || '' }] : [];
-    });
-    // The run is drawn out to its last drop: it does not loop back to the warehouse.
-    const shape = await roadShape(stops.length ? [depot, ...stops] : []);
-    if (shape.note) notes.add(shape.note);
-    vans.push({ id: route.id, name: route.name, date: route.date, status: route.status, stops, line: shape.line, roads: shape.roads });
-  }
-  const dues = await getDeliveryDues(candidates.map((candidate) => candidate.pickListId));
+  // Every van's road line is fetched at the same time, alongside the due dates.
+  const [vans, dues] = await Promise.all([
+    Promise.all(routes.map(async (route) => {
+      const stops = route.stops.flatMap((stop, index) => {
+        const place = places.get(stop.postcode);
+        return place ? [{ id: stop.id, drop: index + 1, ...place, customerName: stop.customerName, pickListNumber: stop.pickListNumber, postcode: stop.postcode, arrive: stop.timing?.arrive || '' }] : [];
+      });
+      // The run is drawn out to its last drop: it does not loop back to the warehouse.
+      const shape = await roadShape(stops.length ? [depot, ...stops] : []);
+      if (shape.note) notes.add(shape.note);
+      return { id: route.id, name: route.name, date: route.date, status: route.status, stops, line: shape.line, roads: shape.roads };
+    })),
+    getDeliveryDues(candidates.map((candidate) => candidate.pickListId)),
+  ]);
   const waiting = candidates.flatMap((candidate) => {
     const place = places.get(candidate.postcode);
     return place ? [{ pickListId: candidate.pickListId, ...place, customerName: candidate.customerName, pickListNumber: candidate.pickListNumber, postcode: candidate.postcode, ready: candidate.ready, due: dues[candidate.pickListId]?.light ?? null }] : [];
