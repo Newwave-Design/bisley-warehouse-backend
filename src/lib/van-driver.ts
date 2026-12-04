@@ -103,7 +103,7 @@ function dropCard(stop: StopView, index: number, live: boolean): string {
 ${links ? `<p>${links}</p>` : ''}
 ${itemsBlock(stop.items)}
 <p class="small">${facts}</p>
-${stop.notes ? `<p class="small">${escape(stop.notes)}</p>` : ''}${state}${buttons}</section>`;
+${stop.notes ? `<p class="small">${escape(stop.notes)}</p>` : ''}${stop.safePlace && !stop.outcome ? `<p class="note">If no one is in, leave it: ${escape(stop.safePlace)}</p>` : ''}${state}${buttons}</section>`;
 }
 
 export function runPage(route: RouteView | null, message = '', map: PageMap | null = null): string {

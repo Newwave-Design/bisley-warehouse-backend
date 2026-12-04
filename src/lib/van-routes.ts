@@ -255,6 +255,8 @@ export interface StopView extends Drop {
   /** The labels last printed for this stop. `stale` when the day, the van or the number of pieces has changed since: reprint. Null when none were printed. */
   label: { printedAt: string; day: string; van: string; stale: boolean } | null;
   notes: string;
+  /** Where the customer said to leave it if no one is in, on their tracking page. Empty when they have not said. */
+  safePlace: string;
   warnings: string[];
   contact: StopContact;
   timing: { driveMinutes: number; km: number; arrive: string; depart: string; breakAfter: boolean } | null;
@@ -626,6 +628,9 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
   const proofs = new Map<string, { receivedBy: string; photo: boolean }>();
   const proofRows = await query(`SELECT stop_id, received_by, photo IS NOT NULL AS has_photo FROM van_stop_proof WHERE stop_id = ANY($1::uuid[])`, [(stops.rows as any[]).map((row) => row.id)]);
   for (const proofRow of proofRows.rows as any[]) proofs.set(proofRow.stop_id, { receivedBy: text(proofRow.received_by), photo: !!proofRow.has_photo });
+  const safePlaces = new Map<string, string>();
+  const safeRows = await query(`SELECT pick_list_id, safe_place FROM mp_tracking WHERE pick_list_id = ANY($1::uuid[]) AND safe_place IS NOT NULL`, [orderIds]).catch(() => ({ rows: [] }));
+  for (const safeRow of safeRows.rows as any[]) safePlaces.set(safeRow.pick_list_id, text(safeRow.safe_place));
   const dropOf = (row: any): Drop => (row.pick_list_id ? drops.get(row.pick_list_id) : null) || (row.custom ? dropForCustom(row.custom) : {
     pickListId: row.pick_list_id, pickListNumber: '', orderStatus: 'MISSING', customerName: 'Order no longer exists', email: '', phone: '',
     addressLines: [], postcode: '', roomOfChoice: false, items: [], load: loadOf([]), ranges: [], bookedWith: null,
@@ -700,6 +705,7 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
         removalAsked: stop.mp_remove_at ? { at: new Date(stop.mp_remove_at).toISOString(), note: text(stop.mp_remove_note) } : null,
         label,
         notes: text(stop.notes),
+        safePlace: (stop.pick_list_id && safePlaces.get(stop.pick_list_id)) || '',
         warnings,
         contact,
         timing: null,

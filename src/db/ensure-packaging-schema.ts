@@ -269,6 +269,8 @@ export async function ensurePackagingSchema() {
     `ALTER TABLE mp_tracking ADD COLUMN IF NOT EXISTS customer_reply VARCHAR(12)`,
     `ALTER TABLE mp_tracking ADD COLUMN IF NOT EXISTS customer_reply_date DATE`,
     `ALTER TABLE mp_tracking ADD COLUMN IF NOT EXISTS customer_reply_at TIMESTAMPTZ`,
+    // Where the customer said to leave it if no one is in.
+    `ALTER TABLE mp_tracking ADD COLUMN IF NOT EXISTS safe_place TEXT`,
 
     // The label for a Proovia collection booked by hand, uploaded on the desk.
     `CREATE TABLE IF NOT EXISTS proovia_labels (

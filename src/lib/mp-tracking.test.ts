@@ -1,13 +1,30 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deliverySlot, trackingPage, trackingStatus, type TrackingView } from './mp-tracking.js';
+import { deliverySlot, safePlaceText, trackingPage, trackingStatus, type TrackingView } from './mp-tracking.js';
 
 const view: TrackingView = {
   orderNumber: '161', items: [{ title: '<Cabinet>', qty: 2, sku: 'CAB' }], address: ['Sam Test', '1 High Street', 'Cardiff', 'CF10 1EP'],
   driver: { name: 'Mike', phone: '07872319767' }, today: '2026-12-04',
   stop: { outcome: null, left: true, date: '2026-12-04' }, date: '2026-12-04', from: '09:40', to: '11:40',
-  reply: null, pickListId: 'p', stopId: 's',
+  reply: null, safePlace: '', pickListId: 'p', stopId: 's',
 };
+
+test('a safe place is one of ours, or Other with words', () => {
+  assert.equal(safePlaceText('neighbour', ''), 'With a neighbour');
+  assert.equal(safePlaceText('garage', 'ignored'), 'Garage / shed');
+  assert.equal(safePlaceText('other', '  behind the  gate '), 'Other: behind the gate');
+  assert.equal(safePlaceText('other', '   '), '');
+  assert.equal(safePlaceText('porch', ''), '');
+});
+
+test('the customer can choose a safe place, and sees it once chosen', () => {
+  const open = trackingPage(view);
+  assert.ok(open.includes('No one in - leave it safe'));
+  assert.ok(open.includes('value="neighbour"') && open.includes('value="garage"') && open.includes('name="other"'));
+  const chosen = trackingPage({ ...view, reply: 'safe', safePlace: 'Other: <porch>' });
+  assert.ok(chosen.includes('we will leave it: Other: &lt;porch&gt;.'));
+  assert.ok(chosen.includes('Change where to leave it'));
+});
 
 test('the window is an hour and a half either side of the planned arrival', () => {
   assert.deepEqual(deliverySlot('2026-12-04', '10:40'), { date: '2026-12-04', from: '09:10', to: '12:10' });

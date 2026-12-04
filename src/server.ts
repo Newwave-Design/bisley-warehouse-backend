@@ -137,7 +137,7 @@ app.use('/track', express.urlencoded({ extended: false, limit: '4kb' }));
 app.all('/track/:token', async (req, res) => {
   res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex' });
   try {
-    const view = req.method === 'POST' ? await replyToTracking(req.params.token, String(req.body?.reply || '')) : await loadTracking(req.params.token);
+    const view = req.method === 'POST' ? await replyToTracking(req.params.token, String(req.body?.reply || ''), { place: String(req.body?.place || ''), other: String(req.body?.other || '') }) : await loadTracking(req.params.token);
     res.status(view ? 200 : 404).type('html').send(trackingPage(view, String(process.env.VAN_EMAIL_REPLY_TO || '').trim()));
   } catch (error) {
     console.error('Tracking page failed', error instanceof Error ? error.message : 'query failed');

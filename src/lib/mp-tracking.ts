@@ -92,7 +92,9 @@ export interface TrackingView {
   from: string;
   to: string;
   /** What the customer has said about this day on the page. Null when nothing, or when the day has changed since. */
-  reply: 'confirmed' | 'change' | null;
+  reply: 'confirmed' | 'change' | 'safe' | null;
+  /** Where to leave it if no one is in, as the customer chose it. Kept when the day changes. */
+  safePlace: string;
   pickListId: string;
   stopId: string | null;
 }
@@ -123,16 +125,40 @@ function page(body: string): string {
 <style>body{margin:0;background:#f1f2f4;color:#111;font:16px/1.5 Arial,sans-serif}main{max-width:480px;margin:24px auto;background:#fff;border-radius:12px;padding:24px}
 h1{font-size:22px;margin:4px 0 8px}h2{font-size:15px;margin:18px 0 4px}.driver{font-weight:700}p{margin:6px 0}.brand{font-weight:700;letter-spacing:2px}.slot{background:#f1f2f4;border-radius:8px;padding:12px;margin:14px 0;font-weight:700}
 ul{padding-left:18px}.small{color:#666;font-size:14px}.reply{margin:16px 0}.reply.ok{color:#047857;font-weight:700}.reply.no{color:#92400e;font-weight:700}
-.reply button{display:block;width:100%;font-size:16px;font-weight:700;border:0;border-radius:8px;padding:12px;margin:8px 0;color:#fff;background:#111}.reply button.alt{background:#fff;color:#111;border:1px solid #999}</style></head><body><main><p class="brand">BISLEY</p>${body}</main></body></html>`;
+.reply button{display:block;width:100%;font-size:16px;font-weight:700;border:0;border-radius:8px;padding:12px;margin:8px 0;color:#fff;background:#111}.reply button.alt{background:#fff;color:#111;border:1px solid #999}
+.reply summary{display:block;text-align:center;font-size:16px;font-weight:700;border:1px solid #999;border-radius:8px;padding:12px;margin:8px 0;cursor:pointer;list-style:none}.reply summary::-webkit-details-marker{display:none}
+.reply label{display:block;margin:8px 0;font-weight:400}.reply input[type=text]{width:100%;box-sizing:border-box;font-size:16px;padding:10px;border:1px solid #999;border-radius:8px}</style></head><body><main><p class="brand">BISLEY</p>${body}</main></body></html>`;
 }
 
-/** Buttons for the customer to say the day is fine or not, until the day has passed or the drop is made. */
+export const SAFE_PLACES: Record<string, string> = { neighbour: 'With a neighbour', garage: 'Garage / shed' };
+
+/** The words for a safe place chosen on the page. Empty when the choice is not one of ours, or Other has no text. */
+export function safePlaceText(place: string, other: string): string {
+  if (SAFE_PLACES[place]) return SAFE_PLACES[place];
+  const own = other.replace(/\s+/g, ' ').trim().slice(0, 200);
+  return place === 'other' && own ? `Other: ${own}` : '';
+}
+
+function safePlaceForm(label: string, open: boolean): string {
+  const options = Object.entries(SAFE_PLACES).map(([value, text]) => `<label><input type="radio" name="place" value="${value}" required> ${escape(text)}</label>`).join('');
+  return `<details${open ? ' open' : ''}><summary>${escape(label)}</summary><form method="post">
+${options}<label><input type="radio" name="place" value="other" required> Other</label>
+<input type="text" name="other" maxlength="200" placeholder="Where to leave it" aria-label="Where to leave it">
+<button name="reply" value="safe">Save</button></form></details>`;
+}
+
+/** Buttons for the customer to say the day is fine, not, or to leave it in a safe place, until the day has passed or the drop is made. */
 function replyBlock(view: TrackingView, day: string): string {
   if (!day || day < view.today || view.stop?.outcome) return '';
   if (view.reply === 'confirmed') return '<p class="reply ok">Thank you. You have confirmed someone will be in on this day.</p>';
   if (view.reply === 'change') return '<p class="reply no">You have told us this day does not suit. We will be in touch to arrange another.</p>';
-  return `<form method="post" class="reply"><p><b>Will someone be in on ${escape(longDay(day))}?</b></p>
-<button name="reply" value="confirmed">Yes, that day is fine</button><button class="alt" name="reply" value="change">That day does not suit me</button></form>`;
+  if (view.reply === 'safe' && view.safePlace) {
+    return `<div class="reply"><p class="reply ok">Thank you. If no one is in, we will leave it: ${escape(view.safePlace)}.</p>${safePlaceForm('Change where to leave it', false)}</div>`;
+  }
+  return `<div class="reply"><p><b>Will someone be in on ${escape(longDay(day))}?</b></p>
+<form method="post"><button name="reply" value="confirmed">Yes, that day is fine</button></form>
+${safePlaceForm('No one in - leave it safe', false)}
+<form method="post"><button class="alt" name="reply" value="change">That day does not suit me</button></form></div>`;
 }
 
 export function trackingPage(view: TrackingView | null, contact = ''): string {
@@ -157,7 +183,7 @@ export async function loadTracking(token: string): Promise<TrackingView | null> 
   if (!/^[A-Za-z0-9_-]{24}$/.test(token)) return null;
   const found = await query(
     `SELECT t.pick_list_id, to_char(t.delivery_date, 'YYYY-MM-DD') AS slot_date, to_char(b.delivery_date, 'YYYY-MM-DD') AS booked_date,
-            t.slot_from, t.slot_to, t.customer_reply, to_char(t.customer_reply_date, 'YYYY-MM-DD') AS reply_date,
+            t.slot_from, t.slot_to, t.customer_reply, to_char(t.customer_reply_date, 'YYYY-MM-DD') AS reply_date, t.safe_place,
             pl.pick_list_number, pl.customer_name, pl.shipping_address
        FROM mp_tracking t JOIN pick_lists pl ON pl.id = t.pick_list_id
        LEFT JOIN LATERAL (SELECT cb.delivery_date FROM collection_bookings cb
@@ -202,28 +228,40 @@ export async function loadTracking(token: string): Promise<TrackingView | null> 
     date,
     from: (timed && row.slot_from) || '',
     to: (timed && row.slot_to) || '',
-    reply: row.reply_date === date && (row.customer_reply === 'confirmed' || row.customer_reply === 'change') ? row.customer_reply : null,
+    reply: row.reply_date === date && ['confirmed', 'change', 'safe'].includes(row.customer_reply) ? row.customer_reply : null,
+    safePlace: String(row.safe_place || ''),
     pickListId: row.pick_list_id,
     stopId: stop?.id || null,
   };
 }
 
-/** The customer pressed a button on their page. Kept against the day it was about, put on the van's contact log, and the desk is told. */
-export async function replyToTracking(token: string, reply: string): Promise<TrackingView | null> {
+/**
+ * The customer pressed a button on their page. Kept against the day it was about, put on the van's contact log, and the
+ * desk is told. A safe place counts as the day being fine: the drop goes ahead, and is left there if no one is in.
+ */
+export async function replyToTracking(token: string, reply: string, choice: { place?: string; other?: string } = {}): Promise<TrackingView | null> {
   const view = await loadTracking(token);
-  if (!view || (reply !== 'confirmed' && reply !== 'change')) return view;
-  if (!view.date || view.date < view.today || view.stop?.outcome || view.reply === reply) return view;
+  if (!view || (reply !== 'confirmed' && reply !== 'change' && reply !== 'safe')) return view;
+  if (!view.date || view.date < view.today || view.stop?.outcome) return view;
+  const place = reply === 'safe' ? safePlaceText(String(choice.place || ''), String(choice.other || '')) : '';
+  if (reply === 'safe' && !place) return view;
+  if (view.reply === reply && (reply !== 'safe' || place === view.safePlace)) return view;
   await query(
-    `UPDATE mp_tracking SET customer_reply = $2, customer_reply_date = $3::date, customer_reply_at = NOW() WHERE token = $1`,
-    [token, reply, view.date],
+    `UPDATE mp_tracking SET customer_reply = $2, customer_reply_date = $3::date, customer_reply_at = NOW(),
+       safe_place = CASE WHEN $2 = 'safe' THEN $4 ELSE safe_place END WHERE token = $1`,
+    [token, reply, view.date, place || null],
   );
   if (view.stopId) {
     await query(
       `INSERT INTO van_stop_contacts (stop_id, pick_list_id, method, outcome, told_date, note, by_name) VALUES ($1, $2, 'link', $3, $4::date, $5, 'Customer')`,
-      [view.stopId, view.pickListId, reply === 'confirmed' ? 'confirmed' : 'cannot_do', view.date, 'On the tracking page'],
+      [view.stopId, view.pickListId, reply === 'change' ? 'cannot_do' : 'confirmed', view.date, place ? `If no one is in, leave it: ${place}` : 'On the tracking page'],
     ).catch((error) => console.warn('Customer reply not put on the contact log', error instanceof Error ? error.message : 'failed'));
   }
   const day = longDay(view.date);
+  if (reply === 'safe') {
+    await createNotification('van_delivery', `Safe place for order ${view.orderNumber}`, `${view.address[0] || 'The customer'} said if no one is in on ${day}, leave it: ${place}.`, { link: view.stopId ? '/van-routes' : '/mp' });
+    return { ...view, reply, safePlace: place };
+  }
   if (reply === 'change') {
     await createNotification('van_delivery', `Customer cannot do ${day}: order ${view.orderNumber}`, `${view.address[0] || 'The customer'} said the day does not suit on the tracking page. Arrange another day.`, { link: view.stopId ? '/van-routes' : '/mp', severity: 'warning' });
   } else {
