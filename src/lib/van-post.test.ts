@@ -153,3 +153,11 @@ test('MP pages show each product with its picture, and the drive to each drop', 
   }
   assert.ok(!formPage(route, '2026-12-01').includes('Sam'))
 })
+
+test('the furthest drop is given above the map', async () => {
+  const { mapBlock } = await import('./van-page-map.js')
+  const map = { depot: { lat: 51.7, lng: -3 }, stops: [{ lat: 51.6, lng: -2.9, drop: 1, label: 'NP19 7SR' }], line: [] as [number, number][], roads: true }
+  const html = mapBlock({ ...map, furthest: { drop: 1, km: 100, minutes: 95 } })
+  assert.ok(html.indexOf('Furthest drop: <strong>62 miles</strong> from the warehouse · 1 h 35 min (drop 1)') < html.indexOf('id="run-map"'))
+  assert.ok(html.indexOf('Furthest drop') >= 0 && !mapBlock(map).includes('Furthest drop'))
+})

@@ -2,7 +2,7 @@
  * The map on the pages MP opens from an email: the run as the planning page draws it (the warehouse, the road out, a
  * numbered pin for every drop), to look at only. It carries places and labels, never an order's value.
  */
-import { geocodePostcodes, roadShape } from './drive-times.js';
+import { driveMatrix, geocodePostcodes, roadShape } from './drive-times.js';
 import { escapeHtml as escape } from './van-post.js';
 import { depotPlace, type RouteView, type StopView } from './van-routes.js';
 
@@ -12,6 +12,8 @@ export interface PageMap {
   line: [number, number][];
   /** False when the line only joins the drops: it is drawn dashed, as on the planning page. */
   roads: boolean;
+  /** The drop furthest from the warehouse by road, and the drive straight to it. */
+  furthest?: { drop: number; km: number; minutes: number } | null;
 }
 
 const miles = (km: number) => Math.round(km * 0.621371);
@@ -49,7 +51,10 @@ export function mapBlock(map: PageMap | null): string {
   if (!map || !map.stops.length) return '';
   // "<" is written as a code so nothing in a label can end the script.
   const data = JSON.stringify(map).replace(/</g, '\\u003c');
-  return `<link rel="stylesheet" href="${LEAFLET}.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  const far = map.furthest;
+  const furthest = far ? `<p class="small" style="margin:4px 0">Furthest drop: <strong>${miles(far.km)} miles</strong> from the warehouse · ${duration(far.minutes)} (drop ${far.drop})</p>
+` : '';
+  return `${furthest}<link rel="stylesheet" href="${LEAFLET}.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 <div id="run-map" style="display:none;height:360px;border-radius:12px;margin:12px 0;background:#e5e7eb"></div>
 <script src="${LEAFLET}.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 <script>
@@ -92,8 +97,15 @@ export async function routeMap(route: Pick<RouteView, 'stops'>, names: boolean):
       return place ? [{ lat: place.lat, lng: place.lng, drop: index + 1, label: [names ? stop.customerName : '', stop.postcode, legWords(stop)].filter(Boolean).join(', ') }] : [];
     });
     if (!stops.length) return null;
-    const shape = await roadShape([depot, ...stops]);
-    return { depot: { lat: depot.lat, lng: depot.lng }, stops, line: shape.line as [number, number][], roads: shape.roads };
+    const [shape, matrix] = await Promise.all([roadShape([depot, ...stops]), driveMatrix([depot, ...stops]).catch(() => null)]);
+    let furthest: PageMap['furthest'] = null;
+    if (matrix) {
+      stops.forEach((stop, index) => {
+        const km = matrix.km[0][index + 1];
+        if (Number.isFinite(km) && (!furthest || km > furthest.km)) furthest = { drop: stop.drop, km, minutes: matrix.minutes[0][index + 1] };
+      });
+    }
+    return { depot: { lat: depot.lat, lng: depot.lng }, stops, line: shape.line as [number, number][], roads: shape.roads, furthest };
   } catch (error) {
     console.warn('The run map could not be made:', error instanceof Error ? error.message : error);
     return null;
