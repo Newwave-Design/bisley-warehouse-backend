@@ -17,6 +17,8 @@ import { attachPackaging } from '../../lib/pick-list-packaging.js';
 import { SGK_COLUMNS, sgkCsv, sgkDriverNotes, sgkItems, sgkRows, shopOrderNumber, sgkOrderNo, type SgkPiece, type SgkRow } from '../../lib/sgk.js';
 import { ensureDeliveryServiceColumns, setNextDay, setRoomOfChoice } from '../../lib/delivery-services.js';
 import { MAX_LABEL_PDF_BYTES, cleanFileName, cleanLabelUpload, deleteLabelFile, labelCountsByOrder, unassignedJobsByDay, labelFilePdf, labelFileZpl, labelJobsForDay, labelJobsForOrder, labelPagesByDay, saveLabelZpl, labelFilesByDay, looksLikePdf, saveLabelFile } from '../../lib/sgk-label-files.js';
+import { apiSendsFor, apiSentPickListIds, claimSgkApiSend, fetchSgkLabels, postSgkOrder, recordSgkApiSend, sgkApiConfigured, sgkSendRefusal } from '../../lib/sgk-api-send.js';
+import { sgkApiOrder, sgkApiProblems } from '../../lib/sgk-api.js';
 import { SgkMailError, batchFileName, batchesForDay, csvWeight, joinBatchCsvs, emailCsvToSgk, listDays, longDay, mailText, nextBatchNo, nextWorkingDay, resend, saveBatch, savedFile, sendCollectionForBatch, requestCollection, collectionAlreadyRequested } from '../../lib/sgk-mail.js';
 
 const router = express.Router();
@@ -48,6 +50,10 @@ type Consignment = {
   queuedAt: string | null;
   sentAt: string | null;
   collectionDate: string | null;
+  /** The SGK API send: booked, refused, unknown or sending. Null when it never went by API. */
+  apiStatus: string | null;
+  apiProblems: string;
+  trackingUrl: string;
 };
 
 /** Every SGK booking that is not cancelled, one consignment per order and sent state. */
@@ -99,6 +105,9 @@ async function loadConsignments(filter: { view?: string; pickListIds?: string[] 
         queuedAt: row.created_at ? new Date(row.created_at).toISOString() : null,
         sentAt: row.sent_at ? new Date(row.sent_at).toISOString() : null,
         collectionDate: row.collection_date || null,
+        apiStatus: null,
+        apiProblems: '',
+        trackingUrl: '',
       };
       groups.set(key, group);
     }
@@ -109,7 +118,7 @@ async function loadConsignments(filter: { view?: string; pickListIds?: string[] 
     if (!seenBatch.has(batchKey)) {
       seenBatch.add(batchKey);
       const pieces = Array.isArray(row.pieces) ? row.pieces : [];
-      group.pieces.push(...pieces.map((piece: any) => ({ sku: piece?.sku, itemSku: piece?.itemSku, title: piece?.title, reference: piece?.reference, weightKg: piece?.weightKg })));
+      group.pieces.push(...pieces.map((piece: any) => ({ sku: piece?.sku, itemSku: piece?.itemSku, title: piece?.title, reference: piece?.reference, weightKg: piece?.weightKg, lengthCm: piece?.lengthCm, widthCm: piece?.widthCm, heightCm: piece?.heightCm } as SgkPiece)));
     }
   }
   const list = [...groups.values()];
@@ -138,6 +147,11 @@ async function loadConsignments(filter: { view?: string; pickListIds?: string[] 
   for (const group of list) {
     group.items = sgkItems(group.pieces).map((item) => ({ ...item, desc: titles.get(`${group.pickListId}:${item.code}`) || item.desc, thumbnail: pictures.get(item.code.toUpperCase()) || null }));
     group.pieces = sgkPiecesWithTitles(group.pieces, titles, group.pickListId);
+  }
+  const sends = await apiSendsFor([...new Set(list.map((group) => group.pickListId))]).catch(() => new Map());
+  for (const group of list) {
+    const send = sends.get(group.pickListId);
+    if (send) Object.assign(group, { apiStatus: send.status, apiProblems: send.problems, trackingUrl: send.trackingUrl });
   }
   return list;
 }
@@ -377,6 +391,8 @@ async function addToDay(input: { pickListIds: string[]; date: string; email: boo
   const found = await loadConsignments({ view: 'all', pickListIds: input.pickListIds });
   const onLists = await query(`SELECT DISTINCT unnest(pick_list_ids)::text AS id FROM sgk_sends`);
   const taken = new Set((onLists.rows as { id: string }[]).map((row) => row.id));
+  // Orders SGK has by API never go on a spreadsheet as well.
+  for (const id of await apiSentPickListIds()) taken.add(id);
   const consignments = found.filter((consignment) => !taken.has(consignment.pickListId));
   if (!consignments.length) throw new SgkMailError(found.length ? 409 : 404, found.length ? 'Those orders are already on a saved list' : 'Nothing in the SGK queue to send');
   const missing = consignments.filter((consignment) => !consignment.orderNo);
@@ -406,6 +422,117 @@ async function addToDay(input: { pickListIds: string[]; date: string; email: boo
 }
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+export type SgkApiSendResult = { pickListId: string; orderNo: string; sent: boolean; problems: string[] };
+
+/**
+ * Sends queued orders to SGK by API, one at a time. Orders SGK books are marked sent for today and ship; the rest stay
+ * queued with SGK's reason. An order already sent by spreadsheet or API, or whose number another order used, never goes.
+ * The caller runs finishSent for the returned ids.
+ */
+export async function sendQueuedToSgkApi(pickListIds: string[], by: string): Promise<{ results: SgkApiSendResult[]; done: string[] }> {
+  const results: SgkApiSendResult[] = [];
+  const done: string[] = [];
+  if (!sgkApiConfigured()) return { results, done };
+  const all = await loadConsignments({ view: 'all', pickListIds });
+  const onLists = await query(`SELECT DISTINCT unnest(pick_list_ids)::text AS id FROM sgk_sends WHERE pick_list_ids && $1::uuid[]`, [pickListIds]);
+  const spreadsheet = new Set((onLists.rows as { id: string }[]).map((row) => row.id));
+  let posted = 0;
+  for (const pickListId of pickListIds) {
+    const queued = all.find((group) => group.pickListId === pickListId && !group.sentAt);
+    const sent = all.find((group) => group.pickListId === pickListId && group.sentAt);
+    const orderNo = queued?.orderNo || sent?.orderNo || '';
+    if (!queued) {
+      results.push({ pickListId, orderNo, sent: false, problems: [sent ? 'already marked sent to SGK' : 'not in the SGK queue'] });
+      continue;
+    }
+    const taken = await query(
+      `SELECT pl.pick_list_number FROM collection_bookings cb JOIN pick_lists pl ON pl.id = cb.pick_list_id
+        WHERE cb.courier = 'SGK' AND cb.status <> 'cancelled' AND cb.sent_at IS NOT NULL AND cb.waybill = $1 AND cb.pick_list_id <> $2
+        LIMIT 1`,
+      [orderNo, pickListId],
+    );
+    const refusal = sgkSendRefusal({
+      sentAt: sent?.sentAt || null,
+      onSpreadsheet: spreadsheet.has(pickListId),
+      apiStatus: queued.apiStatus,
+      numberTakenBy: (taken.rows[0] as { pick_list_number?: string } | undefined)?.pick_list_number || null,
+    });
+    if (refusal) {
+      results.push({ pickListId, orderNo, sent: false, problems: [refusal] });
+      continue;
+    }
+    const order = sgkApiOrder({ ...queued, shippingAddress: queued.address });
+    if (!(await claimSgkApiSend(pickListId, order.orderNumber, by))) {
+      results.push({ pickListId, orderNo, sent: false, problems: ['already sent to SGK, or its order number is in use'] });
+      continue;
+    }
+    const problems = sgkApiProblems(order);
+    if (problems.length) {
+      await recordSgkApiSend(pickListId, { outcome: 'refused', problems });
+      results.push({ pickListId, orderNo, sent: false, problems });
+      continue;
+    }
+    // SGK allows 60 calls a minute.
+    if (posted++) await new Promise((resolve) => setTimeout(resolve, 1100));
+    const reply = await postSgkOrder(order);
+    await recordSgkApiSend(pickListId, reply);
+    console.log(`SGK API ${order.orderNumber}: ${reply.httpStatus} ${reply.result || reply.outcome}`);
+    if (reply.outcome === 'booked') done.push(...(await markQueuedSent([pickListId], stamp())));
+    results.push({ pickListId, orderNo, sent: reply.outcome === 'booked', problems: reply.outcome === 'booked' ? [] : reply.problems });
+  }
+  return { results, done };
+}
+
+/** Sends a just-booked SGK order by API and ships it when SGK books it. Never throws. */
+export async function sendBookedToSgkApi(pickListId: string, by: string, userId: string): Promise<SgkApiSendResult | null> {
+  if (!sgkApiConfigured()) return null;
+  try {
+    const { results, done } = await sendQueuedToSgkApi([pickListId], by);
+    if (done.length) void finishSent(done, by, userId);
+    return results[0] || null;
+  } catch (error) {
+    console.error('SGK API send failed', error instanceof Error ? error.message : 'failed');
+    return { pickListId, orderNo: '', sent: false, problems: ['could not send to SGK'] };
+  }
+}
+
+/** POST /api/sgk/api-send: { pickListIds }. Sends queued orders SGK refused before, once fixed, again by API. */
+router.post('/api-send', authMiddleware, async (req: AuthRequest, res: Response) => {
+  const pickListIds = ids(req.body?.pickListIds);
+  if (!pickListIds.length) return res.status(400).json({ error: 'Choose at least one order' });
+  if (!sgkApiConfigured()) return res.status(503).json({ error: 'SGK API is not set up' });
+  try {
+    const by = actorName(req.user);
+    const { results, done } = await sendQueuedToSgkApi(pickListIds, by);
+    res.json({ sent: done.length, results });
+    await finishSent(done, by, String(req.user?.id || ''));
+  } catch (error) {
+    console.error('SGK API send failed', error instanceof Error ? error.message : 'failed');
+    if (!res.headersSent) res.status(500).json({ error: 'Could not send to SGK' });
+  }
+});
+
+/** GET /api/sgk/api-labels/:pickListId: SGK's own label PDF for an order SGK booked by API. */
+router.get('/api-labels/:pickListId', authMiddleware, async (req: AuthRequest, res: Response) => {
+  const pickListId = String(req.params.pickListId || '');
+  if (!UUID.test(pickListId)) return res.status(400).json({ error: 'Choose an order' });
+  if (!sgkApiConfigured()) return res.status(503).json({ error: 'SGK API is not set up' });
+  try {
+    const sends = await apiSendsFor([pickListId]);
+    const send = sends.get(pickListId);
+    if (send?.status !== 'booked') return res.status(404).json({ error: 'SGK has not booked this order' });
+    const row = await query(`SELECT order_no FROM sgk_api_sends WHERE pick_list_id = $1`, [pickListId]);
+    const labels = await fetchSgkLabels(String(row.rows[0]?.order_no || ''));
+    if (!labels) return res.status(409).json({ error: 'SGK has no labels for this order yet' });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="SGK-${row.rows[0]?.order_no}.pdf"`);
+    return res.send(labels.pdf);
+  } catch (error) {
+    console.error('SGK labels failed', error instanceof Error ? error.message : 'failed');
+    return res.status(502).json({ error: 'Could not get the labels from SGK' });
+  }
+});
 
 function dayFrom(value: unknown): string {
   const date = String(value || '').trim();

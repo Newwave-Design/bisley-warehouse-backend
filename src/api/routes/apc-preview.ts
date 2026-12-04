@@ -22,10 +22,11 @@ import { createRoyalMailParcel, deleteRoyalMailOrders, fetchRoyalMailLabelPdf, q
 import { isPaid } from '../../lib/payment-status.js';
 import { isWorkingDay, isWorkingIsoDay } from '../../lib/working-days.js';
 import { sgkOrderNo } from '../../lib/sgk.js';
-import { sgkLabelsForBooking } from './sgk.js';
+import { sendBookedToSgkApi, sgkLabelsForBooking } from './sgk.js';
+import { apiSendsFor } from '../../lib/sgk-api-send.js';
 import { mpLabelsForBooking } from './mp.js';
 import { mpDay } from '../../lib/mp.js';
-import { isWhiteGlove, WHITE_GLOVE_MESSAGE } from '../../lib/delivery-services.js';
+import { isWhiteGlove, setNextDay, setRoomOfChoice, WHITE_GLOVE_MESSAGE } from '../../lib/delivery-services.js';
 import { ordersOnVans } from '../../lib/van-routes.js';
 import { cancelProoviaOrder, createProoviaOrder, deskDate, fetchProoviaLabel, ProoviaError, prooviaConfigured, quoteProovia } from '../../lib/proovia.js';
 import { dropProoviaLabel, isManualProoviaRef, manualDates, manualProoviaQuote, manualProoviaRef, PROOVIA_LABEL_LIMIT, prooviaLabelFormat, readProoviaLabel, saveProoviaLabel } from '../../lib/proovia-manual.js';
@@ -903,6 +904,11 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
     if (!returning && !isPaid(list)) {
       return res.status(409).json({ error: 'This order has not been paid yet, so a collection cannot be booked' });
     }
+    // SGK gets the order as it is booked, so its delivery service is chosen here.
+    if (courier === 'SGK' && !returning) {
+      if (typeof req.body?.roomOfChoice === 'boolean') await setRoomOfChoice(pickListId, req.body.roomOfChoice);
+      if (typeof req.body?.nextDay === 'boolean') await setNextDay(pickListId, req.body.nextDay);
+    }
 
     if (!returning && /^[0-9a-f-]{36}$/i.test(pickListId)) {
       const custom = await openCustomCourier(pickListId);
@@ -1429,7 +1435,8 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
       if (courier !== 'PROOVIA') warmLabel(lead.id, 'ZPL');
       if (!isManualProoviaRef(waybill)) warmLabel(lead.id, 'PDF');
     }
-    res.status(201).json({ booked: true, waybill, bookings: saved, replacement });
+    const sgk = courier === 'SGK' && !returning ? await sendBookedToSgkApi(pickListId, bookedBy, text(req.user?.id)) : null;
+    res.status(201).json({ booked: true, waybill, bookings: saved, replacement, ...(sgk ? { sgk } : {}) });
     if (!returning && !byHand && courier !== 'SGK' && courier !== 'MP') {
       const bookedFor = pickListId;
       const bookedUser = text(req.user?.id);
@@ -1863,6 +1870,10 @@ router.post('/bookings/:id/cancel', authMiddleware, async (req: AuthRequest, res
     if (booking.courier === 'SGK' || booking.courier === 'MP') {
       const sent = await query(`SELECT 1 FROM collection_bookings WHERE pick_list_id = $1 AND apc_order_number = $2 AND sent_at IS NOT NULL LIMIT 1`, [booking.pick_list_id, text(booking.apc_order_number)]);
       if (sent.rows.length) return res.status(409).json({ error: `${booking.courier} has already collected this order. Contact ${booking.courier} to arrange a return.` });
+      if (booking.courier === 'SGK' && booking.pick_list_id) {
+        const api = (await apiSendsFor([booking.pick_list_id])).get(booking.pick_list_id);
+        if (api?.status === 'sending' || api?.status === 'booked') return res.status(409).json({ error: 'SGK has this order. Cancel it with SGK.' });
+      }
       await query(
         `UPDATE collection_bookings SET status = 'cancelled', updated_at = NOW()
           WHERE pick_list_id = $1 AND apc_order_number = $2 AND status <> 'cancelled'`,

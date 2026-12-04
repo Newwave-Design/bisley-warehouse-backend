@@ -338,6 +338,7 @@ router.get('/', authMiddleware, async (req: Request, res: Response) => {
          pl.deferred_at,
          pl.planned_at,
          pl.room_of_choice,
+         pl.next_day,
          (pl.white_glove OR pl.room_of_choice) AS white_glove,
          to_char(pl.named_delivery_on, 'YYYY-MM-DD') AS named_delivery_on,
          pl.payment_status,
