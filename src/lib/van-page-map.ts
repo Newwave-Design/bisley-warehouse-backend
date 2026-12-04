@@ -72,8 +72,10 @@ export function mapBlock(map: PageMap | null): string {
   var run = ${data};
   // The box stays hidden if the map's code could not be fetched.
   document.getElementById('run-map').style.display = 'block';
+  // The page itself sends no referrer, to keep its link private. The map tiles are refused without one, so they are
+  // sent the site's address only, never the link.
   var map = L.map('run-map', { scrollWheelZoom: false });
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, referrerPolicy: 'origin', attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
   function pin(label, background) {
     return L.divIcon({ className: '', iconSize: [24, 24], iconAnchor: [12, 12],
       html: '<span style="display:flex;width:24px;height:24px;align-items:center;justify-content:center;border-radius:12px;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.45);color:#fff;font:600 11px system-ui;background:' + background + '">' + label + '</span>' });
