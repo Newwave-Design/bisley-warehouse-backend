@@ -48,3 +48,9 @@ test('the customer can answer about the day until it is done', () => {
   assert.ok(trackingPage({ ...view, reply: 'change' }).includes('does not suit'));
   assert.ok(!trackingPage({ ...view, stop: { outcome: 'delivered', left: true, date: '2026-12-04' } }).includes('name="reply"'));
 });
+
+test('a shared run has no window: the page gives the day only', () => {
+  const status = trackingStatus({ ...view, from: '', to: '' });
+  assert.equal(status.slot, '');
+  assert.equal(status.detail, 'Our driver will be with you during the day.');
+});

@@ -21,7 +21,8 @@ export function dateEmail(stop: StopView, route: RouteView): { subject: string; 
   const day = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(Date.UTC(y, m - 1, d)));
   // The planned arrivals are for the run's delivery day, so an order delivering another day has no time to give.
   const runDay = route.deliveryDate || route.date;
-  const window = date === runDay ? arrivalWindow(stop.timing?.arrive, route.startTime) : '';
+  // A shared run's arrival times are not reliable: the customer gets the day only.
+  const window = date === runDay && !route.shared ? arrivalWindow(stop.timing?.arrive, route.startTime) : '';
   const first = stop.customerName.split(' ')[0] || 'there';
   const order = stop.pickListNumber ? ` (${stop.pickListNumber})` : '';
   const lines = [

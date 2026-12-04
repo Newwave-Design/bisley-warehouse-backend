@@ -124,6 +124,8 @@ export function ensureVanRoutes(): Promise<void> {
       await query(`ALTER TABLE van_routes ADD COLUMN IF NOT EXISTS schedule_answered_at TIMESTAMPTZ`);
       // The day the drops are made, when it is after the day the van's goods are collected.
       await query(`ALTER TABLE van_routes ADD COLUMN IF NOT EXISTS delivery_date DATE`);
+      // A run shared with other deliveries: its arrival times are not reliable, so customers get the day only.
+      await query(`ALTER TABLE van_routes ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT false`);
       await query(`ALTER TABLE pick_lists ADD COLUMN IF NOT EXISTS shop_shipped_at TIMESTAMP`);
       // What MP was last sent: the load, when the run sheet went, and the driver's own link.
       await query(`ALTER TABLE van_routes ADD COLUMN IF NOT EXISTS schedule_load_key TEXT`);
@@ -274,6 +276,8 @@ export interface RouteView {
   name: string;
   driverName: string;
   driverPhone: string;
+  /** Shared with other deliveries: customers are given the day, never a time window. */
+  shared: boolean;
   /**
    * PLANNED is planning: it can be changed, and once it has a collection date its orders can be picked. LOCKED is the
    * booking confirmed: it is fixed, customers can be emailed and the van can be marked as left. OUT has left the warehouse
@@ -739,6 +743,7 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
       name: text(row.name),
       driverName: text(row.driver_name),
       driverPhone: text(row.driver_phone),
+      shared: row.shared === true,
       status: row.status,
       departedAt: row.departed_at ? new Date(row.departed_at).toISOString() : null,
       departBlock: row.status === 'OUT' || row.status === 'DONE' ? '' : date && row.status === 'PLANNED' ? 'Confirm the booking first.' : departureBlock(date, ukToday(), stopViews),
@@ -1043,6 +1048,7 @@ export interface RouteInput {
   name?: unknown;
   driver_name?: unknown;
   driver_phone?: unknown;
+  shared?: unknown;
   start_time?: unknown;
   shift_minutes?: unknown;
   break_minutes?: unknown;
@@ -1075,6 +1081,10 @@ function routeFields(input: RouteInput): Record<string, unknown> {
   }
   if (input.driver_name !== undefined) fields.driver_name = text(input.driver_name) || null;
   if (input.driver_phone !== undefined) fields.driver_phone = text(input.driver_phone) || null;
+  if (input.shared !== undefined) {
+    if (typeof input.shared !== 'boolean') throw new VanRouteError(400, 'shared must be true or false.');
+    fields.shared = input.shared;
+  }
   if (input.notes !== undefined) fields.notes = text(input.notes) || null;
   if (input.start_time !== undefined) {
     const minutes = parseClock(input.start_time);
@@ -1833,7 +1843,7 @@ export async function departRoute(id: string, input: { force?: boolean }, actor:
     // No agreed delivery date: the link still goes, with no day on it; the customer is emailed the day once it is saved.
     const slots = new Map(gone.stops.filter((stop) => stop.pickListId).map((stop) => {
       const day = stop.mpDelivery || gone.deliveryDate;
-      return [stop.pickListId!, day ? deliverySlot(day, stop.timing?.arrive) : { date: '', from: '', to: '' }];
+      return [stop.pickListId!, day ? deliverySlot(day, gone.shared ? null : stop.timing?.arrive) : { date: '', from: '', to: '' }];
     }));
     await prepareMpTracking(shipped, slots);
   } catch (error) {
@@ -1922,7 +1932,8 @@ export async function releaseDatedDeliveries(pickListIds: string[]): Promise<voi
     );
     for (const row of found.rows as { id: string; told: boolean; route_id: string | null; outcome: string | null; told_day: string | null; day: string | null }[]) {
       if (!row.day || (row.told && (row.told_day === row.day || row.outcome))) continue;
-      const arrive = row.route_id ? (await loadRoute(row.route_id)).stops.find((entry) => entry.pickListId === row.id)?.timing?.arrive : undefined;
+      const run = row.route_id ? await loadRoute(row.route_id) : null;
+      const arrive = run && !run.shared ? run.stops.find((entry) => entry.pickListId === row.id)?.timing?.arrive : undefined;
       const slot = deliverySlot(row.day, arrive);
       await prepareMpTracking([row.id], new Map([[row.id, slot]]));
       if (row.told) await sendCustomerUpdate(row.id, 'date', row.day, { day: row.day, from: slot.from, to: slot.to });

@@ -101,11 +101,12 @@ export function trackingStatus(view: TrackingView): { heading: string; detail: s
   const slot = view.from && view.to ? `estimated between ${view.from} and ${view.to}` : '';
   const stop = view.stop;
   // Collected, with the drive still to come.
-  if (stop && !stop.outcome && view.date > view.today) return { heading: 'Scheduled for delivery', detail: 'The time window is an estimate and can change with traffic.', date: view.date, slot };
+  const estimate = slot ? 'The time window is an estimate and can change with traffic.' : 'Our driver will be with you during the day.';
+  if (stop && !stop.outcome && view.date > view.today) return { heading: 'Scheduled for delivery', detail: estimate, date: view.date, slot };
   if (stop?.outcome === 'delivered') return { heading: 'Delivered', detail: 'Your order has been delivered.', date: stop.date, slot: '' };
   if (stop?.outcome === 'failed') return { heading: 'We could not deliver', detail: 'We will be in touch to arrange another day.', date: '', slot: '' };
   if (stop && !stop.left) return { heading: 'Delivery being rearranged', detail: 'A time slot will show here once the van has left.', date: stop.date, slot: '' };
-  if (stop) return { heading: 'Out for delivery', detail: 'The time window is an estimate and can change with traffic.', date: view.date || stop.date, slot };
+  if (stop) return { heading: 'Out for delivery', detail: estimate, date: view.date || stop.date, slot };
   return { heading: 'On its way', detail: view.date ? 'Our driver has your order.' : 'Our driver has your order. We will be in touch about the day.', date: view.date, slot: '' };
 }
 
@@ -169,7 +170,7 @@ export async function loadTracking(token: string): Promise<TrackingView | null> 
   const [stops, lines] = await Promise.all([
     query(
       `SELECT s.id, s.outcome, r.status, to_char(r.route_date, 'YYYY-MM-DD') AS date, to_char(r.delivery_date, 'YYYY-MM-DD') AS run_delivery,
-              r.driver_name, r.driver_phone
+              r.driver_name, r.driver_phone, r.shared
          FROM van_route_stops s JOIN van_routes r ON r.id = s.route_id WHERE s.pick_list_id = $1 LIMIT 1`,
       [row.pick_list_id],
     ).catch(() => ({ rows: [] })),
@@ -179,13 +180,14 @@ export async function loadTracking(token: string): Promise<TrackingView | null> 
       [row.pick_list_id],
     ),
   ]);
-  const stop = stops.rows[0] as { id: string; outcome: string | null; status: string; date: string; run_delivery: string | null; driver_name: string | null; driver_phone: string | null } | undefined;
+  const stop = stops.rows[0] as { id: string; outcome: string | null; status: string; date: string; run_delivery: string | null; driver_name: string | null; driver_phone: string | null; shared: boolean | null } | undefined;
   const address = (row.shipping_address && typeof row.shipping_address === 'object' ? row.shipping_address : {}) as Record<string, string>;
   const number = String(row.pick_list_number || '');
   // The day as it stands now: the order's own date, else the run's. The window holds only for the run's delivery day.
   const runDay = (stop?.run_delivery && stop.run_delivery >= stop.date ? stop.run_delivery : row.slot_date) || '';
   const date = row.booked_date && (!stop || row.booked_date >= stop.date) ? row.booked_date : runDay;
-  const timed = date === runDay;
+  // A shared run shows the day only, even if a window was saved before it was marked shared.
+  const timed = date === runDay && stop?.shared !== true;
   const fallback = driverDefault();
   return {
     orderNumber: number.match(/^PL-\d{8}-0*(\d+)/i)?.[1] || number,

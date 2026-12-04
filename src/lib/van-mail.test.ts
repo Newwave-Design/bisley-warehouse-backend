@@ -20,3 +20,10 @@ test('a later MP delivery is the day the customer is told, with no time', () => 
   const run = dateEmail({ ...stop, mpDelivery: '2026-12-08' }, { date: '2026-12-04', deliveryDate: '2026-12-08', startTime: '08:00' } as any)
   assert.ok(run.text.includes('by our own van on Tuesday 8 December, between 09:10 and 12:10'))
 })
+
+test('a shared run tells the customer the day, with no time', () => {
+  const stop = { customerName: 'Sam Test', pickListNumber: '', items: [], addressLines: [], postcode: 'CF10 3NQ', timing: { arrive: '10:40' } } as any
+  const email = dateEmail(stop, { date: '2026-12-04', startTime: '08:00', shared: true } as any)
+  assert.ok(email.text.includes('by our own van on Friday 4 December.'))
+  assert.ok(!email.text.includes('between'))
+})
