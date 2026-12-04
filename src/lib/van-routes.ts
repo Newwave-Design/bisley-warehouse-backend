@@ -178,6 +178,10 @@ export interface StopItem {
   sizeKnown: boolean;
   /** The product's picture, when the catalogue has one. */
   thumbnail?: string | null;
+  /** One unit's size, where the catalogue has it. */
+  widthMm?: number | null;
+  depthMm?: number | null;
+  heightMm?: number | null;
 }
 
 export interface ContactEntry {
@@ -420,7 +424,7 @@ async function dropsForOrders(pickListIds: string[]): Promise<Map<string, Drop &
       const qty = Number(line.quantity_required) || 0;
       loadItems.push({ title, sku: line.product_sku, qty, weightKg, widthMm: size[0], depthMm: size[1], heightMm: size[2] });
       const sizeKnown = weightKg != null && size.every((value) => value != null);
-      items.push({ sku: text(line.product_sku), title, qty, weightKg, heavy: weightKg == null || weightKg >= HEAVY_KG, sizeKnown, thumbnail: text(line.thumbnail) || null });
+      items.push({ sku: text(line.product_sku), title, qty, weightKg, heavy: weightKg == null || weightKg >= HEAVY_KG, sizeKnown, thumbnail: text(line.thumbnail) || null, widthMm: size[0], depthMm: size[1], heightMm: size[2] });
       forRanges.push({ title: `${title} ${text(line.product_title)}`, handle: text(line.product_handle), heightMm: size[2] });
     }
     drops.set(row.id, {
@@ -498,6 +502,7 @@ function dropForCustom(custom: any): Drop {
       sku: text(item.sku), title: item.title, qty: item.qty, weightKg: item.weightKg,
       heavy: item.weightKg == null || item.weightKg >= HEAVY_KG,
       sizeKnown: item.weightKg != null && item.widthMm != null && item.depthMm != null && item.heightMm != null,
+      widthMm: item.widthMm, depthMm: item.depthMm, heightMm: item.heightMm,
     })),
     load: loadOf(loadItems),
     ranges: [],

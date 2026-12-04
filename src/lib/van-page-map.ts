@@ -34,13 +34,22 @@ export function totalWords(route: Partial<Pick<RouteView, 'totals'>>): string {
   return `${miles(totals.km)} miles · ${duration(totals.driveMinutes)} driving · ${duration(totals.workMinutes + totals.breakMinutes)} estimated in total`;
 }
 
-/** A drop's products, one short line each with its picture. */
+/** One unit's size and weight: "W 470 x D 622 x H 711 mm · 30 kg each". Only what is known is said. */
+export function sizeWords(item: StopView['items'][number]): string {
+  const mm = (value: unknown) => (Number(value) > 0 ? Math.round(Number(value)) : 0);
+  const [w, d, h] = [mm(item.widthMm), mm(item.depthMm), mm(item.heightMm)];
+  const size = w && d && h ? `W ${w} x D ${d} x H ${h} mm` : '';
+  const kg = Number(item.weightKg) > 0 ? `${Math.round(Number(item.weightKg) * 10) / 10} kg${item.qty > 1 ? ' each' : ''}` : '';
+  return [size, kg].filter(Boolean).join(' · ');
+}
+
+/** A drop's products, one short line each with its picture, size and weight. */
 export function itemsBlock(items: StopView['items']): string {
   return (items || []).map((item) => {
     const picture = /^https:\/\/[^\s"'<>]+$/.test(item.thumbnail || '')
       ? `<img src="${escape(item.thumbnail!)}" alt="" loading="lazy" referrerpolicy="no-referrer" style="width:36px;height:36px;object-fit:contain;border-radius:6px;background:#fff;border:1px solid #e5e7eb;flex:none">`
       : '<span style="width:36px;height:36px;border-radius:6px;background:#eef0f2;border:1px solid #e5e7eb;flex:none"></span>';
-    return `<div style="display:flex;align-items:center;gap:8px;margin:4px 0;font-size:14px;line-height:1.25">${picture}<span>${item.qty} x ${escape(item.title)}</span></div>`;
+    return `<div style="display:flex;align-items:center;gap:8px;margin:4px 0;font-size:14px;line-height:1.25">${picture}<span>${item.qty} x ${escape(item.title)}${sizeWords(item) ? `<br><span style="color:#555;font-size:13px">${sizeWords(item)}</span>` : ''}</span></div>`;
   }).join('');
 }
 

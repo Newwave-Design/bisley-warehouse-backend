@@ -161,3 +161,12 @@ test('the furthest drop is given above the map', async () => {
   assert.ok(html.indexOf('Furthest drop: <strong>62 miles</strong> from the warehouse · 1 h 35 min (drop 1)') < html.indexOf('id="run-map"'))
   assert.ok(html.indexOf('Furthest drop') >= 0 && !mapBlock(map).includes('Furthest drop'))
 })
+
+test('each product on MP pages gives its size and weight where known', async () => {
+  const { itemsBlock, sizeWords } = await import('./van-page-map.js')
+  const item = { sku: 'A', title: 'Cabinet', qty: 2, weightKg: 30.25, heavy: true, sizeKnown: true, widthMm: 470, depthMm: 622, heightMm: 711 }
+  assert.equal(sizeWords(item), 'W 470 x D 622 x H 711 mm · 30.3 kg each')
+  assert.equal(sizeWords({ ...item, qty: 1, widthMm: null }), '30.3 kg')
+  assert.equal(sizeWords({ ...item, weightKg: null, heightMm: null }), '')
+  assert.ok(itemsBlock([item]).includes('W 470 x D 622 x H 711 mm'))
+})
