@@ -17,7 +17,7 @@ import { attachPackaging } from '../../lib/pick-list-packaging.js';
 import { SGK_COLUMNS, sgkCsv, sgkDriverNotes, sgkItems, sgkRows, shopOrderNumber, sgkOrderNo, type SgkPiece, type SgkRow } from '../../lib/sgk.js';
 import { ensureDeliveryServiceColumns, setNextDay, setRoomOfChoice } from '../../lib/delivery-services.js';
 import { MAX_LABEL_PDF_BYTES, cleanFileName, cleanLabelUpload, deleteLabelFile, labelCountsByOrder, unassignedJobsByDay, labelFilePdf, labelFileZpl, labelJobsForDay, labelJobsForOrder, labelPagesByDay, saveLabelZpl, labelFilesByDay, looksLikePdf, saveLabelFile } from '../../lib/sgk-label-files.js';
-import { apiSendsFor, apiSentPickListIds, claimSgkApiSend, fetchSgkLabels, postSgkOrder, recordSgkApiSend, sgkApiConfigured, sgkSendRefusal } from '../../lib/sgk-api-send.js';
+import { apiSendsFor, apiSentPickListIds, claimSgkApiSend, fetchSgkLabels, labelCountProblem, postSgkOrder, recordSgkApiSend, recordSgkLabels, sgkApiConfigured, sgkSendRefusal } from '../../lib/sgk-api-send.js';
 import { sgkApiOrder, sgkApiProblems } from '../../lib/sgk-api.js';
 import { SgkMailError, batchFileName, batchesForDay, csvWeight, joinBatchCsvs, emailCsvToSgk, listDays, longDay, mailText, nextBatchNo, nextWorkingDay, resend, saveBatch, savedFile, sendCollectionForBatch, requestCollection, collectionAlreadyRequested } from '../../lib/sgk-mail.js';
 
@@ -54,6 +54,9 @@ type Consignment = {
   apiStatus: string | null;
   apiProblems: string;
   trackingUrl: string;
+  /** SGK's labels for an order sent by API, and the cartons planned. */
+  labelCount: number | null;
+  boxes: number | null;
 };
 
 /** Every SGK booking that is not cancelled, one consignment per order and sent state. */
@@ -108,6 +111,8 @@ async function loadConsignments(filter: { view?: string; pickListIds?: string[] 
         apiStatus: null,
         apiProblems: '',
         trackingUrl: '',
+        labelCount: null,
+        boxes: null,
       };
       groups.set(key, group);
     }
@@ -151,7 +156,7 @@ async function loadConsignments(filter: { view?: string; pickListIds?: string[] 
   const sends = await apiSendsFor([...new Set(list.map((group) => group.pickListId))]).catch(() => new Map());
   for (const group of list) {
     const send = sends.get(group.pickListId);
-    if (send) Object.assign(group, { apiStatus: send.status, apiProblems: send.problems, trackingUrl: send.trackingUrl });
+    if (send) Object.assign(group, { apiStatus: send.status, apiProblems: send.problems, trackingUrl: send.trackingUrl, labelCount: send.labelCount, boxes: send.boxes });
   }
   return list;
 }
@@ -423,7 +428,32 @@ async function addToDay(input: { pickListIds: string[]; date: string; email: boo
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
-export type SgkApiSendResult = { pickListId: string; orderNo: string; sent: boolean; problems: string[] };
+export type SgkApiSendResult = {
+  pickListId: string;
+  orderNo: string;
+  sent: boolean;
+  problems: string[];
+  /** SGK's label file, kept under today's day. Null while SGK has none yet. */
+  labelFileId?: string | null;
+  labelCount?: number;
+  boxes?: number;
+  /** Set when SGK's labels do not match the planned cartons, or none came. */
+  labelProblem?: string | null;
+};
+
+/** Gets SGK's label PDF for a booked order and keeps it under today's day, replacing an earlier copy. */
+async function pullSgkLabels(pickListId: string, by: string): Promise<{ labelFileId: string | null; labelCount: number; boxes: number; labelProblem: string | null }> {
+  const send = (await apiSendsFor([pickListId])).get(pickListId);
+  const boxes = send?.boxes ?? 0;
+  if (send?.status !== 'booked') return { labelFileId: null, labelCount: 0, boxes, labelProblem: 'SGK has not booked this order' };
+  const labels = await fetchSgkLabels(send.orderNo).catch(() => null);
+  if (!labels || !looksLikePdf(labels.pdf)) return { labelFileId: null, labelCount: 0, boxes, labelProblem: 'SGK has no labels for this order yet' };
+  const count = labels.count || 0;
+  if (send.labelFileId) await deleteLabelFile(send.labelFileId).catch(() => false);
+  const file = await saveLabelFile({ date: stamp(), filename: `SGK-${send.orderNo}.pdf`, pdf: labels.pdf, by, orderNo: send.orderNo });
+  await recordSgkLabels(pickListId, { count, fileId: file.id });
+  return { labelFileId: file.id, labelCount: count, boxes, labelProblem: labelCountProblem(count, boxes) };
+}
 
 /**
  * Sends queued orders to SGK by API, one at a time. Orders SGK books are marked sent for today and ship; the rest stay
@@ -463,7 +493,8 @@ export async function sendQueuedToSgkApi(pickListIds: string[], by: string): Pro
       continue;
     }
     const order = sgkApiOrder({ ...queued, shippingAddress: queued.address });
-    if (!(await claimSgkApiSend(pickListId, order.orderNumber, by))) {
+    const boxes = order.items.reduce((sum, item) => sum + item.boxes.length * item.quantity, 0);
+    if (!(await claimSgkApiSend(pickListId, order.orderNumber, by, boxes))) {
       results.push({ pickListId, orderNo, sent: false, problems: ['already sent to SGK, or its order number is in use'] });
       continue;
     }
@@ -478,26 +509,19 @@ export async function sendQueuedToSgkApi(pickListIds: string[], by: string): Pro
     const reply = await postSgkOrder(order);
     await recordSgkApiSend(pickListId, reply);
     console.log(`SGK API ${order.orderNumber}: ${reply.httpStatus} ${reply.result || reply.outcome}`);
-    if (reply.outcome === 'booked') done.push(...(await markQueuedSent([pickListId], stamp())));
-    results.push({ pickListId, orderNo, sent: reply.outcome === 'booked', problems: reply.outcome === 'booked' ? [] : reply.problems });
+    if (reply.outcome !== 'booked') {
+      results.push({ pickListId, orderNo, sent: false, problems: reply.problems });
+      continue;
+    }
+    done.push(...(await markQueuedSent([pickListId], stamp())));
+    // A 202 (SGK still booking it) has no labels yet: Get labels fetches them later.
+    const labels = await pullSgkLabels(pickListId, by).catch(() => ({ labelFileId: null, labelCount: 0, boxes, labelProblem: 'Could not get the labels from SGK' }));
+    results.push({ pickListId, orderNo, sent: true, problems: [], ...labels });
   }
   return { results, done };
 }
 
-/** Sends a just-booked SGK order by API and ships it when SGK books it. Never throws. */
-export async function sendBookedToSgkApi(pickListId: string, by: string, userId: string): Promise<SgkApiSendResult | null> {
-  if (!sgkApiConfigured()) return null;
-  try {
-    const { results, done } = await sendQueuedToSgkApi([pickListId], by);
-    if (done.length) void finishSent(done, by, userId);
-    return results[0] || null;
-  } catch (error) {
-    console.error('SGK API send failed', error instanceof Error ? error.message : 'failed');
-    return { pickListId, orderNo: '', sent: false, problems: ['could not send to SGK'] };
-  }
-}
-
-/** POST /api/sgk/api-send: { pickListIds }. Sends queued orders SGK refused before, once fixed, again by API. */
+/** POST /api/sgk/api-send: { pickListIds }. The Send to SGK button: sends the ticked queued orders and pulls SGK's labels. */
 router.post('/api-send', authMiddleware, async (req: AuthRequest, res: Response) => {
   const pickListIds = ids(req.body?.pickListIds);
   if (!pickListIds.length) return res.status(400).json({ error: 'Choose at least one order' });
@@ -513,21 +537,20 @@ router.post('/api-send', authMiddleware, async (req: AuthRequest, res: Response)
   }
 });
 
-/** GET /api/sgk/api-labels/:pickListId: SGK's own label PDF for an order SGK booked by API. */
-router.get('/api-labels/:pickListId', authMiddleware, async (req: AuthRequest, res: Response) => {
-  const pickListId = String(req.params.pickListId || '');
-  if (!UUID.test(pickListId)) return res.status(400).json({ error: 'Choose an order' });
+/** POST /api/sgk/api-labels: { pickListIds }. Gets SGK's labels again for orders SGK booked by API, replacing the kept copy. */
+router.post('/api-labels', authMiddleware, async (req: AuthRequest, res: Response) => {
+  const pickListIds = ids(req.body?.pickListIds);
+  if (!pickListIds.length) return res.status(400).json({ error: 'Choose at least one order' });
   if (!sgkApiConfigured()) return res.status(503).json({ error: 'SGK API is not set up' });
   try {
-    const sends = await apiSendsFor([pickListId]);
-    const send = sends.get(pickListId);
-    if (send?.status !== 'booked') return res.status(404).json({ error: 'SGK has not booked this order' });
-    const row = await query(`SELECT order_no FROM sgk_api_sends WHERE pick_list_id = $1`, [pickListId]);
-    const labels = await fetchSgkLabels(String(row.rows[0]?.order_no || ''));
-    if (!labels) return res.status(409).json({ error: 'SGK has no labels for this order yet' });
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `inline; filename="SGK-${row.rows[0]?.order_no}.pdf"`);
-    return res.send(labels.pdf);
+    const by = actorName(req.user);
+    const results: SgkApiSendResult[] = [];
+    for (const [index, pickListId] of pickListIds.entries()) {
+      if (index) await new Promise((resolve) => setTimeout(resolve, 1100));
+      const send = (await apiSendsFor([pickListId])).get(pickListId);
+      results.push({ pickListId, orderNo: send?.orderNo || '', sent: send?.status === 'booked', problems: [], ...(await pullSgkLabels(pickListId, by)) });
+    }
+    return res.json({ results });
   } catch (error) {
     console.error('SGK labels failed', error instanceof Error ? error.message : 'failed');
     return res.status(502).json({ error: 'Could not get the labels from SGK' });

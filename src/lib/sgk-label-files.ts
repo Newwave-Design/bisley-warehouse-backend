@@ -26,6 +26,7 @@ export function ensureSgkLabelFiles(): Promise<void> {
       .then(() => query(`ALTER TABLE sgk_label_files ADD COLUMN IF NOT EXISTS zpl JSONB`))
       .then(() => query(`ALTER TABLE sgk_label_files ADD COLUMN IF NOT EXISTS pages INTEGER`))
       .then(() => query(`ALTER TABLE sgk_label_files ADD COLUMN IF NOT EXISTS orders JSONB`))
+      .then(() => query(`ALTER TABLE sgk_label_files ADD COLUMN IF NOT EXISTS order_no TEXT`))
       .then(() => query(`CREATE INDEX IF NOT EXISTS idx_sgk_label_files_day ON sgk_label_files (list_date)`))
       .then(() => undefined)
       .catch((error) => {
@@ -52,12 +53,13 @@ function dateOf(value: unknown): string {
   return String(value || '').slice(0, 10);
 }
 
-export async function saveLabelFile(input: { date: string; filename: string; pdf: Buffer; by: string }): Promise<SgkLabelFile> {
+/** orderNo: the file is one order's labels (from the SGK API), so every page belongs to that order. */
+export async function saveLabelFile(input: { date: string; filename: string; pdf: Buffer; by: string; orderNo?: string }): Promise<SgkLabelFile> {
   await ensureSgkLabelFiles();
   const saved = await query(
-    `INSERT INTO sgk_label_files (list_date, filename, pdf, size_bytes, uploaded_by) VALUES ($1, $2, $3, $4, $5)
+    `INSERT INTO sgk_label_files (list_date, filename, pdf, size_bytes, uploaded_by, order_no) VALUES ($1, $2, $3, $4, $5, $6)
      RETURNING id, list_date, filename, size_bytes, pages, uploaded_by, uploaded_at`,
-    [input.date, input.filename, input.pdf, input.pdf.length, input.by],
+    [input.date, input.filename, input.pdf, input.pdf.length, input.by, input.orderNo || null],
   );
   return toFile(saved.rows[0]);
 }
@@ -109,6 +111,9 @@ export function cleanLabelUpload(value: unknown): { jobs: string[]; orders: stri
 
 export async function saveLabelZpl(id: string, upload: { jobs: string[]; orders: string[] }): Promise<boolean> {
   await ensureSgkLabelFiles();
+  // SGK's API labels carry no readable text: the file's own order number fills every page.
+  const own = (await query(`SELECT order_no FROM sgk_label_files WHERE id = $1`, [id])).rows[0]?.order_no as string | undefined;
+  if (own) upload = { ...upload, orders: upload.jobs.map(() => own) };
   const saved = await query(
     `UPDATE sgk_label_files SET zpl = $2::jsonb, orders = $3::jsonb, pages = $4 WHERE id = $1 RETURNING id`,
     [id, JSON.stringify(upload.jobs), JSON.stringify(upload.orders), upload.jobs.length],

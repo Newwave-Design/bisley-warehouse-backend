@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { postSgkOrder, sgkApiConfigured, sgkReplyOutcome, sgkSendRefusal } from './sgk-api-send.js'
+import { labelCountProblem, postSgkOrder, sgkApiConfigured, sgkReplyOutcome, sgkSendRefusal } from './sgk-api-send.js'
 import type { SgkApiOrder } from './sgk-api.js'
 
 const env = { SGK_API_URL: 'https://sgk.example.test/', SGK_API_KEY: 'sgk.test.key' } as NodeJS.ProcessEnv
@@ -77,4 +77,12 @@ test('a network failure or a page that is not JSON is unknown, not booked', asyn
   assert.equal((await postSgkOrder(order, { fetch: down, env })).outcome, 'unknown')
   const html = (async () => new Response('<html>', { status: 502 })) as unknown as typeof fetch
   assert.equal((await postSgkOrder(order, { fetch: html, env })).outcome, 'unknown')
+})
+
+test('SGK labels are checked against the planned cartons', () => {
+  assert.equal(labelCountProblem(2, 2), null)
+  assert.equal(labelCountProblem(0, 2), 'SGK sent no labels')
+  assert.equal(labelCountProblem(3, 2), 'SGK sent 3 labels for 2 boxes')
+  assert.equal(labelCountProblem(1, 1), null)
+  assert.equal(labelCountProblem(2, 1), 'SGK sent 2 labels for 1 box')
 })

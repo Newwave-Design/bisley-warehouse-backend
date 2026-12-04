@@ -22,7 +22,7 @@ import { createRoyalMailParcel, deleteRoyalMailOrders, fetchRoyalMailLabelPdf, q
 import { isPaid } from '../../lib/payment-status.js';
 import { isWorkingDay, isWorkingIsoDay } from '../../lib/working-days.js';
 import { sgkOrderNo } from '../../lib/sgk.js';
-import { sendBookedToSgkApi, sgkLabelsForBooking } from './sgk.js';
+import { sgkLabelsForBooking } from './sgk.js';
 import { apiSendsFor } from '../../lib/sgk-api-send.js';
 import { mpLabelsForBooking } from './mp.js';
 import { mpDay } from '../../lib/mp.js';
@@ -904,7 +904,7 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
     if (!returning && !isPaid(list)) {
       return res.status(409).json({ error: 'This order has not been paid yet, so a collection cannot be booked' });
     }
-    // SGK gets the order as it is booked, so its delivery service is chosen here.
+    // The SGK delivery service can be chosen while booking, as well as on the SGK queue.
     if (courier === 'SGK' && !returning) {
       if (typeof req.body?.roomOfChoice === 'boolean') await setRoomOfChoice(pickListId, req.body.roomOfChoice);
       if (typeof req.body?.nextDay === 'boolean') await setNextDay(pickListId, req.body.nextDay);
@@ -1435,8 +1435,7 @@ router.post('/book', authMiddleware, async (req: AuthRequest, res: Response) => 
       if (courier !== 'PROOVIA') warmLabel(lead.id, 'ZPL');
       if (!isManualProoviaRef(waybill)) warmLabel(lead.id, 'PDF');
     }
-    const sgk = courier === 'SGK' && !returning ? await sendBookedToSgkApi(pickListId, bookedBy, text(req.user?.id)) : null;
-    res.status(201).json({ booked: true, waybill, bookings: saved, replacement, ...(sgk ? { sgk } : {}) });
+    res.status(201).json({ booked: true, waybill, bookings: saved, replacement });
     if (!returning && !byHand && courier !== 'SGK' && courier !== 'MP') {
       const bookedFor = pickListId;
       const bookedUser = text(req.user?.id);

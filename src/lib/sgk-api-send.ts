@@ -110,6 +110,13 @@ export function sgkSendRefusal(guard: SgkSendGuard): string | null {
 
 let ready: Promise<void> | null = null;
 
+/** Why SGK's labels do not match the cartons planned. Null when they match. */
+export function labelCountProblem(labels: number, boxes: number): string | null {
+  if (!labels) return 'SGK sent no labels';
+  if (labels !== boxes) return `SGK sent ${labels} ${labels === 1 ? 'label' : 'labels'} for ${boxes} ${boxes === 1 ? 'box' : 'boxes'}`;
+  return null;
+}
+
 /** One row per order sent, or tried, by API. */
 export function ensureSgkApiTable(): Promise<void> {
   if (!ready) {
@@ -132,6 +139,9 @@ export function ensureSgkApiTable(): Promise<void> {
          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
        )`,
     )
+      .then(() => query(`ALTER TABLE sgk_api_sends ADD COLUMN IF NOT EXISTS boxes INTEGER`))
+      .then(() => query(`ALTER TABLE sgk_api_sends ADD COLUMN IF NOT EXISTS label_count INTEGER`))
+      .then(() => query(`ALTER TABLE sgk_api_sends ADD COLUMN IF NOT EXISTS label_file_id UUID`))
       .then(() => query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_sgk_api_sends_order_no ON sgk_api_sends (order_no) WHERE status IN ('sending', 'booked')`))
       .then(() => undefined)
       .catch((error) => {
@@ -150,15 +160,23 @@ export async function apiSentPickListIds(): Promise<Set<string>> {
 }
 
 /** The latest API answer for each order, for the SGK page. */
-export async function apiSendsFor(pickListIds: string[]): Promise<Map<string, { status: string; problems: string; sgkOrderNo: string; trackingUrl: string }>> {
-  const found = new Map<string, { status: string; problems: string; sgkOrderNo: string; trackingUrl: string }>();
+export type SgkApiSendRow = { status: string; orderNo: string; problems: string; sgkOrderNo: string; trackingUrl: string; boxes: number | null; labelCount: number | null; labelFileId: string | null };
+
+export async function apiSendsFor(pickListIds: string[]): Promise<Map<string, SgkApiSendRow>> {
+  const found = new Map<string, SgkApiSendRow>();
   if (!pickListIds.length) return found;
   await ensureSgkApiTable();
   const rows = await query(
-    `SELECT pick_list_id::text AS id, status, problems, sgk_order_no, tracking_url FROM sgk_api_sends WHERE pick_list_id = ANY($1::uuid[])`,
+    `SELECT pick_list_id::text AS id, status, order_no, problems, sgk_order_no, tracking_url, boxes, label_count, label_file_id::text AS label_file_id
+       FROM sgk_api_sends WHERE pick_list_id = ANY($1::uuid[])`,
     [pickListIds],
   );
-  for (const row of rows.rows as any[]) found.set(row.id, { status: row.status, problems: row.problems || '', sgkOrderNo: row.sgk_order_no || '', trackingUrl: row.tracking_url || '' });
+  for (const row of rows.rows as any[]) {
+    found.set(row.id, {
+      status: row.status, orderNo: row.order_no, problems: row.problems || '', sgkOrderNo: row.sgk_order_no || '', trackingUrl: row.tracking_url || '',
+      boxes: row.boxes == null ? null : Number(row.boxes), labelCount: row.label_count == null ? null : Number(row.label_count), labelFileId: row.label_file_id || null,
+    });
+  }
   return found;
 }
 
@@ -166,17 +184,17 @@ export async function apiSendsFor(pickListIds: string[]): Promise<Map<string, { 
  * Claims an order for sending. False when it is already booked or being sent, or its number is in use, so two
  * requests can never both send it.
  */
-export async function claimSgkApiSend(pickListId: string, orderNo: string, by: string): Promise<boolean> {
+export async function claimSgkApiSend(pickListId: string, orderNo: string, by: string, boxes: number): Promise<boolean> {
   await ensureSgkApiTable();
   try {
     const claimed = await query(
-      `INSERT INTO sgk_api_sends (pick_list_id, order_no, status, sent_by, tries)
-       VALUES ($1, $2, 'sending', $3, 1)
+      `INSERT INTO sgk_api_sends (pick_list_id, order_no, status, sent_by, tries, boxes)
+       VALUES ($1, $2, 'sending', $3, 1, $4)
        ON CONFLICT (pick_list_id) DO UPDATE
-         SET status = 'sending', order_no = EXCLUDED.order_no, sent_by = EXCLUDED.sent_by, tries = sgk_api_sends.tries + 1, updated_at = NOW()
+         SET status = 'sending', order_no = EXCLUDED.order_no, sent_by = EXCLUDED.sent_by, boxes = EXCLUDED.boxes, tries = sgk_api_sends.tries + 1, updated_at = NOW()
          WHERE sgk_api_sends.status NOT IN ('sending', 'booked')
        RETURNING pick_list_id`,
-      [pickListId, orderNo, by],
+      [pickListId, orderNo, by, boxes],
     );
     return claimed.rows.length > 0;
   } catch (error) {
@@ -184,6 +202,10 @@ export async function claimSgkApiSend(pickListId: string, orderNo: string, by: s
     if ((error as { code?: string })?.code === '23505') return false;
     throw error;
   }
+}
+
+export async function recordSgkLabels(pickListId: string, labels: { count: number; fileId: string }): Promise<void> {
+  await query(`UPDATE sgk_api_sends SET label_count = $2, label_file_id = $3, updated_at = NOW() WHERE pick_list_id = $1`, [pickListId, labels.count, labels.fileId]);
 }
 
 export async function recordSgkApiSend(pickListId: string, sent: SgkSendOutcome | { outcome: 'refused'; problems: string[] }): Promise<void> {
