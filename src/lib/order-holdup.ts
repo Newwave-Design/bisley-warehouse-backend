@@ -42,8 +42,15 @@ export interface HoldupOrder {
   flagNote: string | null;
   lines: HoldupLine[];
   /** On one of our own vans. The named delivery is then the van's date, and no carton is needed when unpackaged. */
-  van?: { date: string; name: string; unpackaged: boolean } | null;
+  van?: OrderVan | null;
 }
+
+/**
+ * The van an order is on. `date` is the van's day (collection), empty while the run is still to be scheduled. `delivery`
+ * is the day it reaches the customer, which can be the day after. `from` and `to` are the delivery window once MP's
+ * tracking has one; empty until then.
+ */
+export interface OrderVan { date: string; name: string; unpackaged: boolean; delivery: string; from: string; to: string }
 
 export interface PackNeed { code: string; name: string; kind: 'box' | 'tray' | 'sleeve'; qty: number }
 
@@ -64,8 +71,8 @@ export interface Holdup {
   /** Older orders still to be picked that are ready now, and how many of those are already on a pick list. */
   queue: { ready_ahead: number; on_pick_list_ahead: number } | null;
   flag_note: string | null;
-  /** Set when the order is planned onto one of our own vans. */
-  van?: { date: string; name: string } | null;
+  /** Set when the order is planned onto one of our own vans. date is empty while the run is to be scheduled. */
+  van?: { date: string; name: string; delivery: string; from: string; to: string } | null;
 }
 
 const STARTED = new Set(['IN_PROGRESS', 'PICKED', 'PACKING', 'PACKED', 'LABEL_PRINTED']);
@@ -179,7 +186,7 @@ export function describeHoldup(order: HoldupOrder, ctx: HoldupContext): Holdup {
     stage_label: STAGE_LABEL[stage],
     on_pick_list: stage === 'to_pick' || stage === 'picking',
     flag_note: order.flagNote,
-    van: order.van ? { date: order.van.date, name: order.van.name } : null,
+    van: order.van ? { date: order.van.date, name: order.van.name, delivery: order.van.delivery, from: order.van.from, to: order.van.to } : null,
   };
   if (stage === 'shipped' || stage === 'cancelled') {
     return { ...base, ready: false, headline: STAGE_LABEL[stage], waiting_on: [], queue: null };
@@ -304,15 +311,29 @@ export async function loadHoldups(ids: string[]): Promise<Record<string, Holdup>
   const boxHolds = await boxHoldsForItems(listIds);
 
   // Orders planned onto our own vans. The table is made by the van routes module; without it nothing is on a van.
-  const vans = new Map<string, { date: string; name: string; unpackaged: boolean }>();
+  const vans = new Map<string, OrderVan>();
   try {
     const onVan = await query(
-      `SELECT s.pick_list_id, s.unpackaged, r.name, COALESCE(to_char(r.route_date, 'YYYY-MM-DD'), '') AS date
+      `SELECT s.pick_list_id, s.unpackaged, r.name, COALESCE(to_char(r.route_date, 'YYYY-MM-DD'), '') AS date,
+              COALESCE(to_char(COALESCE(
+                (SELECT cb.delivery_date FROM collection_bookings cb
+                  WHERE cb.pick_list_id = s.pick_list_id AND cb.courier = 'MP' AND cb.status <> 'cancelled' AND cb.delivery_date IS NOT NULL LIMIT 1),
+                CASE WHEN r.delivery_date >= r.route_date THEN r.delivery_date END,
+                r.route_date), 'YYYY-MM-DD'), '') AS delivery
          FROM van_route_stops s JOIN van_routes r ON r.id = s.route_id
         WHERE s.pick_list_id = ANY($1::uuid[])`,
       [listIds],
     );
-    for (const row of onVan.rows) vans.set(row.pick_list_id, { date: row.date, name: row.name, unpackaged: row.unpackaged !== false });
+    for (const row of onVan.rows) vans.set(row.pick_list_id, { date: row.date, name: row.name, unpackaged: row.unpackaged !== false, delivery: row.delivery, from: '', to: '' });
+    // The window the customer was given, once MP's tracking has one for that day.
+    const slots = await query(
+      `SELECT pick_list_id, to_char(delivery_date, 'YYYY-MM-DD') AS day, slot_from, slot_to FROM mp_tracking WHERE pick_list_id = ANY($1::uuid[])`,
+      [[...vans.keys()]],
+    ).catch(() => ({ rows: [] as any[] }));
+    for (const slot of slots.rows) {
+      const van = vans.get(slot.pick_list_id);
+      if (van && van.delivery && slot.day === van.delivery && slot.slot_from) Object.assign(van, { from: String(slot.slot_from), to: String(slot.slot_to || '') });
+    }
   } catch {
     // No van tables yet.
   }
