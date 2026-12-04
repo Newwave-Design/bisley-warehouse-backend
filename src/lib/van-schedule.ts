@@ -10,7 +10,7 @@ import { baseUrl } from './mp-tracking.js';
 import { createNotification } from './notifications.js';
 import { ukToday } from './van-departure.js';
 import { driverLink } from './van-driver.js';
-import { mapBlock, routeMap, type PageMap } from './van-page-map.js';
+import { itemsBlock, legWords, mapBlock, routeMap, totalWords, type PageMap } from './van-page-map.js';
 import { escapeHtml as escape, longDay, mpAddress, mpCopies, mpReplyTo, sendVanEmail } from './van-post.js';
 import { MP_LINK_DAYS, VanRouteError, loadKey, loadRoute, updateRoute, type RouteView } from './van-routes.js';
 import { isWorkingIsoDay } from './working-days.js';
@@ -145,12 +145,13 @@ async function routeFor(token: string): Promise<string | null> {
 
 const dayAfter = (date: string) => new Date(new Date(`${date}T12:00:00Z`).getTime() + 864e5).toJSON().slice(0, 10);
 
-export function formPage(route: Pick<RouteView, 'name' | 'date' | 'deliveryDate' | 'stops'>, today: string, error = '', map: PageMap | null = null): string {
+export function formPage(route: Pick<RouteView, 'name' | 'date' | 'deliveryDate' | 'stops'> & Partial<Pick<RouteView, 'totals'>>, today: string, error = '', map: PageMap | null = null): string {
   const from = dayAfter(today);
   return page(`<h1>${escape(route.name)}</h1><p>Choose when you will collect and when you will deliver.</p>
 ${error ? `<p class="error">${escape(error)}</p>` : ''}
+${totalWords(route) ? `<p class="small">${totalWords(route)}</p>` : ''}
 ${mapBlock(map)}
-<ul>${dropLines(route).map((line) => `<li>${escape(line)}</li>`).join('')}</ul>
+<ul>${route.stops.map((stop, index) => `<li style="border-top:1px solid #e5e7eb;padding:6px 0"><strong>${escape(dropLines({ stops: [stop] })[0].replace(/^1\./, `${index + 1}.`))}</strong>${legWords(stop) ? ` <span class="small">${legWords(stop)}</span>` : ''}${itemsBlock(stop.items)}</li>`).join('')}</ul>
 <form method="post"><label>Collection date<input type="date" name="collection" required min="${from}" value="${route.date}"></label>
 <label>Delivery date<input type="date" name="delivery" required min="${from}" value="${route.deliveryDate || ''}"></label>
 <button type="submit">Confirm these dates</button></form>

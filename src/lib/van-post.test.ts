@@ -131,3 +131,25 @@ test('the map on MP pages shows the drops and the road, with nothing to edit and
   assert.ok(runPage(route, '', map).includes('id="run-map"') && !runPage(route).includes('run-map'))
   assert.ok(formPage(route, '2026-12-01', '', map).includes('id="run-map"') && !formPage(route, '2026-12-01').includes('run-map'))
 })
+
+test('MP pages show each product with its picture, and the drive to each drop', async () => {
+  const { itemsBlock, legWords, totalWords } = await import('./van-page-map.js')
+  const { runPage } = await import('./van-driver.js')
+  const { formPage } = await import('./van-schedule.js')
+  const items = [{ sku: 'A', title: 'Cabinet <b>', qty: 2, weightKg: 30, heavy: true, sizeKnown: true, thumbnail: 'https://example.com/a.jpg' }, { sku: 'B', title: 'Plinth', qty: 1, weightKg: 5, heavy: false, sizeKnown: true, thumbnail: 'javascript:alert(1)' }]
+  const html = itemsBlock(items)
+  assert.ok(html.includes('src="https://example.com/a.jpg"') && html.includes('2 x Cabinet &lt;b&gt;') && html.includes('1 x Plinth'))
+  assert.ok(!html.includes('javascript:'))
+  const timing = { driveMinutes: 85, km: 40, arrive: '09:25', depart: '09:35', breakAfter: false }
+  assert.equal(legWords({ timing }), '25 mi · 1 h 25 min')
+  assert.equal(legWords({ timing: null }), '')
+  const totals = { stops: 1, workMinutes: 95, driveMinutes: 85, unloadMinutes: 10, breakMinutes: 0, km: 40, finish: '09:35', overMinutes: 0, spareMinutes: 0 }
+  assert.equal(totalWords({ totals } as any), '25 miles · 1 h 25 min driving · 1 h 35 min estimated in total')
+  const stop = { id: 'a', customerName: 'Sam', phone: '', addressLines: ['1 Test Street'], postcode: 'NP19 7SR', pickListNumber: 'PL-1', items, load: { pieces: 3, weightKg: 65 }, outcome: null, roomOfChoice: false, notes: '', timing }
+  const route = { name: 'Run', date: '2026-12-04', deliveryDate: '2026-12-05', status: 'PLANNED', stops: [stop], totals } as any
+  for (const page of [runPage(route), formPage(route, '2026-12-01')]) {
+    assert.ok(page.includes('25 mi · 1 h 25 min') && page.includes('a.jpg') && page.includes('estimated in total'))
+    assert.ok(!page.includes('£'))
+  }
+  assert.ok(!formPage(route, '2026-12-01').includes('Sam'))
+})

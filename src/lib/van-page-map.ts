@@ -3,7 +3,8 @@
  * numbered pin for every drop), to look at only. It carries places and labels, never an order's value.
  */
 import { geocodePostcodes, roadShape } from './drive-times.js';
-import { depotPlace, type RouteView } from './van-routes.js';
+import { escapeHtml as escape } from './van-post.js';
+import { depotPlace, type RouteView, type StopView } from './van-routes.js';
 
 export interface PageMap {
   depot: { lat: number; lng: number };
@@ -11,6 +12,34 @@ export interface PageMap {
   line: [number, number][];
   /** False when the line only joins the drops: it is drawn dashed, as on the planning page. */
   roads: boolean;
+}
+
+const miles = (km: number) => Math.round(km * 0.621371);
+const duration = (minutes: number) => {
+  const whole = Math.max(0, Math.round(minutes));
+  return whole < 60 ? `${whole} min` : `${Math.floor(whole / 60)} h${whole % 60 ? ` ${whole % 60} min` : ''}`;
+};
+
+/** The drive to this drop from the one before it (or from the warehouse): "12 mi · 25 min". Empty when it is not known. */
+export function legWords(stop: Pick<StopView, 'timing'>): string {
+  return stop.timing ? `${miles(stop.timing.km)} mi · ${duration(stop.timing.driveMinutes)}` : '';
+}
+
+/** The whole run in a line, as the planning page says it. Empty when the run has no times. */
+export function totalWords(route: Partial<Pick<RouteView, 'totals'>>): string {
+  const totals = route.totals;
+  if (!totals || !totals.stops) return '';
+  return `${miles(totals.km)} miles · ${duration(totals.driveMinutes)} driving · ${duration(totals.workMinutes + totals.breakMinutes)} estimated in total`;
+}
+
+/** A drop's products, one short line each with its picture. */
+export function itemsBlock(items: StopView['items']): string {
+  return (items || []).map((item) => {
+    const picture = /^https:\/\/[^\s"'<>]+$/.test(item.thumbnail || '')
+      ? `<img src="${escape(item.thumbnail!)}" alt="" loading="lazy" referrerpolicy="no-referrer" style="width:36px;height:36px;object-fit:contain;border-radius:6px;background:#fff;border:1px solid #e5e7eb;flex:none">`
+      : '<span style="width:36px;height:36px;border-radius:6px;background:#eef0f2;border:1px solid #e5e7eb;flex:none"></span>';
+    return `<div style="display:flex;align-items:center;gap:8px;margin:4px 0;font-size:14px;line-height:1.25">${picture}<span>${item.qty} x ${escape(item.title)}</span></div>`;
+  }).join('');
 }
 
 const LEAFLET = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet';
@@ -60,7 +89,7 @@ export async function routeMap(route: Pick<RouteView, 'stops'>, names: boolean):
     const [depot, places] = await Promise.all([depotPlace(), geocodePostcodes(route.stops.map((stop) => stop.postcode))]);
     const stops = route.stops.flatMap((stop, index) => {
       const place = places.get(stop.postcode);
-      return place ? [{ lat: place.lat, lng: place.lng, drop: index + 1, label: [names ? stop.customerName : '', stop.postcode].filter(Boolean).join(', ') }] : [];
+      return place ? [{ lat: place.lat, lng: place.lng, drop: index + 1, label: [names ? stop.customerName : '', stop.postcode, legWords(stop)].filter(Boolean).join(', ') }] : [];
     });
     if (!stops.length) return null;
     const shape = await roadShape([depot, ...stops]);

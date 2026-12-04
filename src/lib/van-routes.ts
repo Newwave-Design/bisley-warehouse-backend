@@ -176,6 +176,8 @@ export interface StopItem {
   weightKg: number | null;
   heavy: boolean;
   sizeKnown: boolean;
+  /** The product's picture, when the catalogue has one. */
+  thumbnail?: string | null;
 }
 
 export interface ContactEntry {
@@ -384,10 +386,11 @@ async function dropsForOrders(pickListIds: string[]): Promise<Map<string, Drop &
   );
   const lines = await query(
     `SELECT pli.pick_list_id, pli.product_sku, pli.item_title, pli.quantity_required,
-            wp.product_title, wp.variant_title, wp.product_handle, wp.grams, wp.width_mm, wp.depth_mm, wp.height_mm
+            wp.product_title, wp.variant_title, wp.product_handle, wp.thumbnail, wp.grams, wp.width_mm, wp.depth_mm, wp.height_mm
        FROM pick_list_items pli
        LEFT JOIN LATERAL (
          SELECT p.product_title, p.variant_title, p.product_handle,
+                COALESCE(p.variant_thumbnail, p.product_thumbnail) AS thumbnail,
                 COALESCE(p.variant_weight_grams, p.weight_grams) AS grams,
                 COALESCE(p.variant_width_mm, p.width_mm) AS width_mm,
                 COALESCE(p.variant_depth_mm, p.depth_mm) AS depth_mm,
@@ -417,7 +420,7 @@ async function dropsForOrders(pickListIds: string[]): Promise<Map<string, Drop &
       const qty = Number(line.quantity_required) || 0;
       loadItems.push({ title, sku: line.product_sku, qty, weightKg, widthMm: size[0], depthMm: size[1], heightMm: size[2] });
       const sizeKnown = weightKg != null && size.every((value) => value != null);
-      items.push({ sku: text(line.product_sku), title, qty, weightKg, heavy: weightKg == null || weightKg >= HEAVY_KG, sizeKnown });
+      items.push({ sku: text(line.product_sku), title, qty, weightKg, heavy: weightKg == null || weightKg >= HEAVY_KG, sizeKnown, thumbnail: text(line.thumbnail) || null });
       forRanges.push({ title: `${title} ${text(line.product_title)}`, handle: text(line.product_handle), heightMm: size[2] });
     }
     drops.set(row.id, {
