@@ -24,16 +24,36 @@ async function unusedValue(column: 'medusa_order_id' | 'pick_list_number', prefe
   return `${preferred}${suffix}`.slice(0, limit);
 }
 
+export interface PartLine { sku: string; quantity: number }
+
+/** The lines asked for: one sku and quantity, or a list of items. The same SKU twice is one line. */
+export function partLines(input: { sku?: unknown; quantity?: unknown; items?: unknown }): PartLine[] {
+  const raw = Array.isArray(input.items) ? input.items : input.sku ? [{ sku: input.sku, quantity: input.quantity }] : [];
+  const lines = new Map<string, PartLine>();
+  for (const entry of raw as { sku?: unknown; quantity?: unknown }[]) {
+    const sku = String(entry?.sku || '').trim().slice(0, 50);
+    const quantity = Math.round(Number(entry?.quantity) || 0);
+    if (!sku) throw new PartsSendError(400, 'Enter the part SKU');
+    if (quantity < 1 || quantity > 99) throw new PartsSendError(400, `Enter a quantity from 1 to 99 for ${sku}`);
+    const had = lines.get(sku.toLowerCase());
+    if (had) had.quantity = Math.min(99, had.quantity + quantity);
+    else lines.set(sku.toLowerCase(), { sku, quantity });
+  }
+  if (!lines.size) throw new PartsSendError(400, 'Choose at least one item to send');
+  if (lines.size > 20) throw new PartsSendError(400, 'Send at most 20 different items at once');
+  return [...lines.values()];
+}
+
 /**
- * A missing part or replacement is its own pick, linked to the original order.
- * The shop order is not fulfilled again: the id does not start with order_.
+ * A missing part or replacement is its own pick, linked to the original order. It is a warehouse order only: the shop
+ * order is not touched (the id does not start with order_), but stock is held, picked and taken off when it ships like
+ * any other order. `items` sends several lines at once; `sku` and `quantity` still send one.
  */
-export async function openPartsSend(sourceId: string, input: { sku?: string; quantity?: number; reason?: string; byHand?: boolean }) {
-  const sku = String(input.sku || '').trim().slice(0, 50);
-  const quantity = Math.round(Number(input.quantity) || 0);
+export async function openPartsSend(sourceId: string, input: { sku?: string; quantity?: number; items?: unknown; reason?: string; byHand?: boolean; by?: string }) {
+  const lines = partLines(input);
+  const sku = lines[0].sku;
   const reason = String(input.reason || '').trim().slice(0, 500);
-  if (!sku) throw new PartsSendError(400, 'Enter the part SKU');
-  if (quantity < 1 || quantity > 99) throw new PartsSendError(400, 'Enter a quantity from 1 to 99');
+  const by = String(input.by || '').trim().slice(0, 80);
   if (reason.length < 3) throw new PartsSendError(400, 'Say what is missing or being replaced');
 
   const found = await query(`SELECT * FROM pick_lists WHERE id = $1`, [sourceId]);
@@ -70,16 +90,26 @@ export async function openPartsSend(sourceId: string, input: { sku?: string; qua
     ]
   );
   const id = created.rows[0].id;
-  await query(
-    `INSERT INTO pick_list_items (
-       pick_list_id, line_number, product_sku, quantity_required, quantity_picked, status, item_title, is_sandbox, is_custom
-     ) VALUES ($1, 1, $2, $3, 0, 'PENDING', $4, false, false)`,
-    [id, sku, quantity, reason]
-  );
+  // Each line carries the product's own name, so the pick reads like any other; the reason is on the note.
+  const titles = new Map<string, string>();
+  const named = await query(
+    `SELECT DISTINCT ON (lower(variant_sku)) lower(variant_sku) AS sku, product_title, variant_title
+       FROM wms_products WHERE lower(variant_sku) = ANY($1::text[]) ORDER BY lower(variant_sku), is_archived`,
+    [lines.map((line) => line.sku.toLowerCase())]
+  ).catch(() => ({ rows: [] as any[] }));
+  for (const row of named.rows) titles.set(row.sku, [row.product_title, row.variant_title].filter(Boolean).join(' - '));
+  for (const [index, line] of lines.entries()) {
+    await query(
+      `INSERT INTO pick_list_items (
+         pick_list_id, line_number, product_sku, quantity_required, quantity_picked, status, item_title, is_sandbox, is_custom
+       ) VALUES ($1, $2, $3, $4, 0, 'PENDING', $5, false, false)`,
+      [id, index + 1, line.sku, line.quantity, titles.get(line.sku.toLowerCase()) || reason]
+    );
+  }
   await query(
     `INSERT INTO pick_list_notes (pick_list_id, note_text, is_flagged, created_by)
-     VALUES ($1, $2, true, 'warehouse')`,
-    [id, reason]
+     VALUES ($1, $2, true, $3)`,
+    [id, reason, by || 'warehouse']
   );
   return { id, pick_list_number: created.rows[0].pick_list_number, by_hand: byHand };
 }

@@ -1615,8 +1615,10 @@ router.post('/:pickListId/parts', authMiddleware, async (req: AuthRequest, res: 
     const created = await openPartsSend(req.params.pickListId, {
       sku: req.body?.sku,
       quantity: req.body?.quantity,
+      items: req.body?.items,
       reason: req.body?.reason,
       byHand: req.body?.by_hand !== false,
+      by: String(req.body?.requested_by || '').trim() || actorName(req.user),
     });
     return res.status(201).json(created);
   } catch (error) {
