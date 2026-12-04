@@ -235,6 +235,9 @@ export async function planTrip(input: { pick_list_ids?: unknown; day_hours?: unk
   });
   const toEndKm = endAt ? matrix.km[at][endAt] : 0;
   totalKm += toEndKm;
+  // There and back: from the end of the run (the destination, or the last drop) home to the warehouse.
+  const homeFrom = endAt || at;
+  const roundKm = totalKm + (homeFrom ? matrix.km[homeFrom][0] : 0);
   const shape = await roadShape([depot, ...stops, ...(end ? [end] : [])]);
   mark('roadLine');
   const load = addLoads(located.map((order) => order.load));
@@ -253,6 +256,7 @@ export async function planTrip(input: { pick_list_ids?: unknown; day_hours?: unk
     totals: {
       miles: miles(totalKm),
       toEndMiles: endAt ? miles(toEndKm) : null,
+      roundMiles: miles(roundKm),
       driveMinutes: Math.round(timing.driveMinutes),
       unloadMinutes: Math.round(timing.unloadMinutes),
       breakMinutes: timing.breakMinutes,

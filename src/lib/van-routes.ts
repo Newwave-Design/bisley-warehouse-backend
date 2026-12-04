@@ -299,6 +299,8 @@ export interface RouteView {
     unloadMinutes: number;
     breakMinutes: number;
     km: number;
+    /** Out to every drop and back to the warehouse. */
+    roundKm: number;
     finish: string;
     overMinutes: number;
     spareMinutes: number;
@@ -709,6 +711,8 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
       at = entry.point;
       view.timing = { driveMinutes: Math.round(entry.driveMinutes), km: Math.round(legKm), arrive: clockTime(entry.arrive), depart: clockTime(entry.depart), breakAfter: entry.breakAfter };
     });
+    // The drive home from the last drop, for the miles there and back.
+    const roundKm = km + (at ? matrix.km[at][0] : 0);
     const load = addLoads(stopViews.map((stop) => stop.load));
     const fit = fitInVan(van, load);
     const warnings = [...fit.reasons];
@@ -750,6 +754,7 @@ export async function loadRoutes(filter: { ids?: string[]; from?: string; to?: s
         unloadMinutes: Math.round(timing.unloadMinutes),
         breakMinutes: timing.breakMinutes,
         km: Math.round(km),
+        roundKm: Math.round(roundKm),
         finish: clockTime(timing.finish),
         overMinutes: Math.round(timing.overMinutes),
         spareMinutes: Math.round(timing.spareMinutes),
