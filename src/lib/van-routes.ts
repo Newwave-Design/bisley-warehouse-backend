@@ -1830,7 +1830,7 @@ export async function departRoute(id: string, input: { force?: boolean }, actor:
   // left: arrival times then run from the time it really went.
   try {
     const gone = route.deliveryDate && route.deliveryDate > route.date ? route : await loadRoute(id);
-    // No agreed delivery date, no slot: the shop is told once one is saved.
+    // No agreed delivery date: the link still goes, with no day on it; the customer is emailed the day once it is saved.
     const slots = new Map(gone.stops.filter((stop) => stop.pickListId).map((stop) => {
       const day = stop.mpDelivery || gone.deliveryDate;
       return [stop.pickListId!, day ? deliverySlot(day, stop.timing?.arrive) : { date: '', from: '', to: '' }];

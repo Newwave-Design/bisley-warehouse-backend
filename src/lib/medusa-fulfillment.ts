@@ -251,7 +251,10 @@ async function markShopShipped(pickListId: string) {
   );
 }
 
-/** True when our driver has this order and nobody has saved its delivery date. `ours` is false when only a van run says so. */
+/**
+ * True when our driver has this order and nobody has saved its delivery date. `ours` is false when only a van run says so.
+ * An order on a van that has left never waits: the shop is told the day it goes.
+ */
 async function waitingForDeliveryDate(pickListId: string, ours: boolean): Promise<boolean> {
   const found = await query(`SELECT to_regclass('van_route_stops') IS NOT NULL AS vans`);
   const vans = found.rows[0]?.vans === true;
@@ -264,7 +267,8 @@ async function waitingForDeliveryDate(pickListId: string, ours: boolean): Promis
     [pickListId],
   );
   const row = state.rows[0] || {};
-  return (ours || row.on_van === true) && row.booked_date !== true && row.van_date !== true;
+  if (row.on_van === true) return false;
+  return ours && row.booked_date !== true && row.van_date !== true;
 }
 
 /**
@@ -309,7 +313,7 @@ export async function fulfillPickListInMedusa(pickListId: string, options?: { sh
   if (pickList.waiting_collection || (handBooked && !pickList.booking_collected_at && !pickList.shop_shipped_at)) {
     return { ok: true, skipped: true };
   }
-  // Our driver (MP or the van): the shop hears nothing until a delivery date is agreed, or the drop is made.
+  // MP without a van: the shop hears nothing until a delivery date is agreed, or the drop is made. A van tells it when it leaves.
   if (!pickList.shop_shipped_at && (courier === 'MP' || courier === 'VAN' || courier === '') && await waitingForDeliveryDate(pickListId, courier !== '')) {
     return { ok: true, skipped: true };
   }
