@@ -6,6 +6,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { query } from '../db/index.js';
+import { getDeliveryDues } from './delivery-due.js';
 import { geocodePostcodes } from './drive-times.js';
 import { baseUrl } from './mp-tracking.js';
 import { createNotification } from './notifications.js';
@@ -14,7 +15,7 @@ import { driverLink } from './van-driver.js';
 import { itemsBlock, legWords, mapBlock, routeMap, totalWords, type PageMap } from './van-page-map.js';
 import { escapeHtml as escape, longDay, mpAddress, mpCopies, mpReplyTo, sendVanEmail } from './van-post.js';
 import { MP_LINK_DAYS, VanRouteError, addStops, loadCandidates, loadKey, loadRoute, updateRoute, type RouteView, type StopItem } from './van-routes.js';
-import { KM_PER_MILE, kmToLine } from './van-trip.js';
+import { KM_PER_MILE, kmToLine, orderWorth } from './van-trip.js';
 import { isWorkingIsoDay } from './working-days.js';
 
 const hashOf = (token: string) => createHash('sha256').update(token).digest('hex');
@@ -163,20 +164,42 @@ export interface Extra {
 
 const EXTRA_MILES = 10;
 const EXTRA_COUNT = 5;
+/** An extra is only offered when the order is worth more than this, ex VAT. The value itself is never shown to MP. */
+const EXTRA_MIN_NET = 100;
 
-/** The few orders closest to the run's road that are ready to go and on no van. Empty when the road is not known. */
+/**
+ * Which nearby orders to offer, best first: only those worth more than the minimum, late ones first (the longest
+ * overdue leading), then the closest to the road.
+ */
+export function rankExtras<T extends { milesOff: number }>(near: T[], facts: (order: T) => { net: number | null; late: boolean; dueBy: string }): T[] {
+  return near
+    .map((order) => ({ order, ...facts(order) }))
+    .filter((entry) => entry.net != null && entry.net > EXTRA_MIN_NET)
+    .sort((a, b) => Number(b.late) - Number(a.late) || (a.late && b.late ? a.dueBy.localeCompare(b.dueBy) : 0) || a.order.milesOff - b.order.milesOff)
+    .slice(0, EXTRA_COUNT)
+    .map((entry) => entry.order);
+}
+
+/**
+ * The few orders near the run's road that are ready to go and on no van: worth over £100, late ones first. Empty when
+ * the road is not known.
+ */
 export async function nearbyExtras(map: PageMap | null): Promise<Extra[]> {
   if (!map || map.line.length < 2) return [];
   try {
     const open = (await loadCandidates({ all: true })).filter((order) => order.ready && order.inStock && order.postcode);
     const places = await geocodePostcodes(open.map((order) => order.postcode));
-    return open.flatMap((order) => {
+    const near = open.flatMap((order) => {
       const place = places.get(order.postcode);
       if (!place) return [];
       const km = kmToLine(place, map.line);
       if (km > EXTRA_MILES * KM_PER_MILE) return [];
       return [{ pickListId: order.pickListId, pickListNumber: order.pickListNumber, postcode: order.postcode, pieces: order.load.pieces, weightKg: order.load.weightKg, milesOff: Math.round(km / KM_PER_MILE), items: order.items, lat: place.lat, lng: place.lng }];
-    }).sort((a, b) => a.milesOff - b.milesOff).slice(0, EXTRA_COUNT);
+    });
+    if (!near.length) return [];
+    const ids = near.map((order) => order.pickListId);
+    const [{ values }, dues] = await Promise.all([orderWorth({ pick_list_ids: ids }), getDeliveryDues(ids)]);
+    return rankExtras(near, (order) => ({ net: values[order.pickListId]?.net ?? null, late: dues[order.pickListId]?.light === 'red', dueBy: dues[order.pickListId]?.latest || '' }));
   } catch (error) {
     console.warn('Nearby orders for MP could not be read:', error instanceof Error ? error.message : error);
     return [];

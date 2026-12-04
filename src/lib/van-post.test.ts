@@ -198,3 +198,19 @@ test('the dates page lets MP ask to remove a drop and add an offered nearby orde
   const map = { depot: { lat: 51.7, lng: -3 }, stops: [{ lat: 51.6, lng: -2.9, drop: 1, label: 'NP19 7SR' }], line: [] as [number, number][], roads: true, extras: [{ lat: 51.5, lng: -3.2, label: 'CF10 1EP' }] }
   assert.ok(mapBlock(map).includes('"extras":[{"lat":51.5') && mapBlock(map).includes('Optional extra: '))
 })
+
+test('optional extras are orders over 100 pounds, late ones first, then nearest the road', async () => {
+  const { rankExtras } = await import('./van-schedule.js')
+  const facts: Record<string, { net: number | null; late: boolean; dueBy: string }> = {
+    cheap: { net: 100, late: true, dueBy: '2026-11-01' },
+    unknown: { net: null, late: true, dueBy: '2026-11-01' },
+    near: { net: 250, late: false, dueBy: '2026-12-20' },
+    far: { net: 250, late: false, dueBy: '2026-12-10' },
+    late: { net: 101, late: true, dueBy: '2026-11-28' },
+    later: { net: 500, late: true, dueBy: '2026-11-20' },
+  }
+  const near = [{ id: 'cheap', milesOff: 0 }, { id: 'unknown', milesOff: 0 }, { id: 'far', milesOff: 9 }, { id: 'near', milesOff: 1 }, { id: 'late', milesOff: 2 }, { id: 'later', milesOff: 8 }]
+  assert.deepEqual(rankExtras(near, (order) => facts[order.id]).map((order) => order.id), ['later', 'late', 'near', 'far'])
+  const many = Array.from({ length: 9 }, (_, i) => ({ id: 'near', milesOff: i }))
+  assert.equal(rankExtras(many, (order) => facts[order.id]).length, 5)
+})
