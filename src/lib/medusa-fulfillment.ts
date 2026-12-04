@@ -116,7 +116,11 @@ async function sharesOrder(orderId: string, pickListId: string): Promise<boolean
 
 let liveShippingOptions: { id: string; name: string }[] | null = null
 
-/** The order's shipping option when it still exists, otherwise the current option of the same name. */
+/**
+ * The order's shipping option when it still exists, otherwise the current option of the same name. An option that has
+ * since been removed with no option of its name left (Heavy Item Delivery) gets a current delivery option instead:
+ * the shop cannot fulfil an order against a removed option.
+ */
 async function shippingOptionFor(order: any): Promise<string | undefined> {
   const method = (order.shipping_methods || [])[0]
   const current = method?.shipping_option_id as string | undefined
@@ -128,7 +132,14 @@ async function shippingOptionFor(order: any): Promise<string | undefined> {
     liveShippingOptions = list.shipping_options || []
   }
   const name = String(method.name || '').trim()
-  return liveShippingOptions.find((option) => option.name === name)?.id
+  return pickShippingOption(liveShippingOptions || [], name)
+}
+
+export function pickShippingOption(options: { id: string; name: string }[], name: string): string | undefined {
+  const same = options.find((option) => option.name === name)
+  if (same) return same.id
+  const usable = options.filter((option) => !/sample/i.test(option.name))
+  return (usable.find((option) => option.name === 'Large Item Delivery') || usable.find((option) => option.name === 'Standard Delivery') || usable[0])?.id
 }
 
 async function ensureReservations(order: any, items: { id: string; quantity: number }[]): Promise<void> {
@@ -357,7 +368,17 @@ export async function fulfillPickListInMedusa(pickListId: string, options?: { sh
         return { ok: false, error: `No remaining shop quantity to fulfill for ${orderId}. These lines may already be on another fulfillment.` };
       }
       await ensureReservations(order, items);
-      fulfillmentId = await createFulfillment(orderId, items, await shippingOptionFor(order));
+      const before = new Set((order.fulfillments || []).map((entry: { id?: string }) => entry.id));
+      try {
+        fulfillmentId = await createFulfillment(orderId, items, await shippingOptionFor(order));
+      } catch (createErr) {
+        // The shop can make the fulfillment and still answer with an error ("No stock reservation found"). Carry on
+        // with the one it made rather than leave the order unshipped.
+        const made = (await loadMedusaOrder(orderId)).fulfillments?.find((entry: { id?: string }) => entry.id && !before.has(entry.id));
+        if (!made?.id) throw createErr;
+        console.warn(`[medusa-fulfillment] ${pickListId}: the shop made fulfillment ${made.id} but answered with an error; carrying on`);
+        fulfillmentId = made.id as string;
+      }
     }
     await rememberFulfillment(pickListId, fulfillmentId);
 
