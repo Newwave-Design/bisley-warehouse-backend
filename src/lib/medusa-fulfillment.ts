@@ -155,14 +155,42 @@ async function ensureReservations(order: any, items: { id: string; quantity: num
       const rows = existing.reservations || []
       if (rows.some((reservation: { line_item_id?: string; inventory_item_id?: string }) => reservation.line_item_id === item.id && reservation.inventory_item_id === inventoryItemId)) continue
       const required = Number(link.required_quantity) || 1
-      await medusaPost('/admin/reservations', {
-        line_item_id: item.id,
-        inventory_item_id: inventoryItemId,
-        location_id: LOCATION_ID,
-        quantity: item.quantity * required,
-      })
+      const reservation = { line_item_id: item.id, inventory_item_id: inventoryItemId, location_id: LOCATION_ID, quantity: item.quantity * required }
+      try {
+        await medusaPost('/admin/reservations', reservation)
+      } catch (err) {
+        if (!isNotEnoughStock(err)) throw err
+        // The warehouse has picked and sent these units, so they existed. The shop has none left to reserve because
+        // its figure is the warehouse's free stock. Its count is raised by the units going out; the fulfillment then
+        // takes the same units off again, so the shop ends where it started.
+        await raiseShopStock(inventoryItemId, reservation.quantity)
+        await medusaPost('/admin/reservations', reservation)
+      }
     }
   }
+}
+
+export function isNotEnoughStock(error: unknown): boolean {
+  return /not enough stock available/i.test(error instanceof Error ? error.message : String(error))
+}
+
+async function raiseShopStock(inventoryItemId: string, by: number): Promise<void> {
+  const found = await medusaGet(`/admin/inventory-items/${encodeURIComponent(inventoryItemId)}?fields=id,*location_levels`)
+  const level = (found?.inventory_item?.location_levels || []).find((entry: { location_id?: string }) => entry.location_id === LOCATION_ID)
+  if (!level) throw new Error(`The shop has no stock level for ${inventoryItemId} at the warehouse`)
+  const stocked = (Number(level.stocked_quantity) || 0) + by
+  await medusaPost(`/admin/inventory-items/${encodeURIComponent(inventoryItemId)}/location-levels/${encodeURIComponent(LOCATION_ID)}`, { stocked_quantity: stocked })
+  console.log(`[medusa-fulfillment] shop stock for ${inventoryItemId} raised by ${by} to ${stocked} so a shipped line can be fulfilled`)
+}
+
+/**
+ * The shop takes lines that need shipping and lines that do not in separate fulfillments. The lines that need
+ * shipping come first: theirs is the fulfillment that carries the tracking.
+ */
+export function shippingGroups<T extends { id: string }>(items: T[], needsShipping: (id: string) => boolean): T[][] {
+  const ship = items.filter((item) => needsShipping(item.id))
+  const rest = items.filter((item) => !needsShipping(item.id))
+  return [ship, rest].filter((group) => group.length)
 }
 
 async function createFulfillment(orderId: string, items: { id: string; quantity: number }[], shippingOptionId?: string): Promise<string> {
@@ -370,7 +398,14 @@ export async function fulfillPickListInMedusa(pickListId: string, options?: { sh
       await ensureReservations(order, items);
       const before = new Set((order.fulfillments || []).map((entry: { id?: string }) => entry.id));
       try {
-        fulfillmentId = await createFulfillment(orderId, items, await shippingOptionFor(order));
+        const lines = new Map<string, any>((order.items || []).map((line: any) => [line.id, line]));
+        const groups = shippingGroups(items, (id) => lines.get(id)?.requires_shipping !== false);
+        const option = await shippingOptionFor(order);
+        fulfillmentId = await createFulfillment(orderId, groups[0], option);
+        for (const group of groups.slice(1)) {
+          const extra = await createFulfillment(orderId, group, option);
+          console.log(`[medusa-fulfillment] ${pickListId}: lines with no shipping went on their own fulfillment ${extra}`);
+        }
       } catch (createErr) {
         // The shop can make the fulfillment and still answer with an error ("No stock reservation found"). Carry on
         // with the one it made rather than leave the order unshipped.
