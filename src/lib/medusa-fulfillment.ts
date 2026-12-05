@@ -170,6 +170,23 @@ async function ensureReservations(order: any, items: { id: string; quantity: num
   }
 }
 
+/**
+ * Lines of this pick list that need no shipping and are still unfulfilled in the shop, once the rest has gone: they go
+ * on their own fulfillment. A failure is logged and does not stop the order being marked shipped.
+ */
+async function fulfillUnshippedLines(pickListId: string, orderId: string, order: any): Promise<void> {
+  try {
+    const lines = new Map<string, any>((order.items || []).map((line: any) => [line.id, line]))
+    const left = (await resolveLineItems(pickListId, order)).filter((item) => lines.get(item.id)?.requires_shipping === false)
+    if (!left.length) return
+    await ensureReservations(order, left)
+    const made = await createFulfillment(orderId, left, await shippingOptionFor(order))
+    console.log(`[medusa-fulfillment] ${pickListId}: lines with no shipping went on their own fulfillment ${made}`)
+  } catch (error) {
+    console.error(`[medusa-fulfillment] ${pickListId}: lines with no shipping were not fulfilled:`, error instanceof Error ? error.message : error)
+  }
+}
+
 export function isNotEnoughStock(error: unknown): boolean {
   return /not enough stock available/i.test(error instanceof Error ? error.message : String(error))
 }
@@ -378,6 +395,7 @@ export async function fulfillPickListInMedusa(pickListId: string, options?: { sh
     const shipped = alreadyShipped(order.fulfillment_status);
     if (fulfillmentId && (shipped || !ship)) {
       await rememberFulfillment(pickListId, fulfillmentId);
+      await fulfillUnshippedLines(pickListId, orderId, order);
       if (!shipped) {
         await saveTrackingNote(fulfillmentId, pickList.carrier, pickList.tracking_number, pickList.tracking_url);
         await markShopSynced(pickListId);
@@ -396,25 +414,32 @@ export async function fulfillPickListInMedusa(pickListId: string, options?: { sh
         return { ok: false, error: `No remaining shop quantity to fulfill for ${orderId}. These lines may already be on another fulfillment.` };
       }
       await ensureReservations(order, items);
-      const before = new Set((order.fulfillments || []).map((entry: { id?: string }) => entry.id));
-      try {
-        const lines = new Map<string, any>((order.items || []).map((line: any) => [line.id, line]));
-        const groups = shippingGroups(items, (id) => lines.get(id)?.requires_shipping !== false);
-        const option = await shippingOptionFor(order);
-        fulfillmentId = await createFulfillment(orderId, groups[0], option);
-        for (const group of groups.slice(1)) {
-          const extra = await createFulfillment(orderId, group, option);
-          console.log(`[medusa-fulfillment] ${pickListId}: lines with no shipping went on their own fulfillment ${extra}`);
+      const lines = new Map<string, any>((order.items || []).map((line: any) => [line.id, line]));
+      const groups = shippingGroups(items, (id) => lines.get(id)?.requires_shipping !== false);
+      const option = await shippingOptionFor(order);
+      const known = new Set<string>((order.fulfillments || []).map((entry: { id?: string }) => String(entry.id)));
+      for (const [index, group] of groups.entries()) {
+        let made: string;
+        try {
+          made = await createFulfillment(orderId, group, option);
+        } catch (createErr) {
+          // The shop can make the fulfillment and still answer with an error ("No stock reservation found"). Carry on
+          // with the one it made rather than leave the order unshipped.
+          const found = (await loadMedusaOrder(orderId)).fulfillments?.find((entry: { id?: string }) => entry.id && !known.has(entry.id));
+          if (!found?.id) {
+            // The lines that ship are done; the others are tried again on the next run.
+            if (index > 0) { console.error(`[medusa-fulfillment] ${pickListId}: lines with no shipping were not fulfilled:`, createErr instanceof Error ? createErr.message : createErr); break; }
+            throw createErr;
+          }
+          console.warn(`[medusa-fulfillment] ${pickListId}: the shop made fulfillment ${found.id} but answered with an error; carrying on`);
+          made = found.id as string;
         }
-      } catch (createErr) {
-        // The shop can make the fulfillment and still answer with an error ("No stock reservation found"). Carry on
-        // with the one it made rather than leave the order unshipped.
-        const made = (await loadMedusaOrder(orderId)).fulfillments?.find((entry: { id?: string }) => entry.id && !before.has(entry.id));
-        if (!made?.id) throw createErr;
-        console.warn(`[medusa-fulfillment] ${pickListId}: the shop made fulfillment ${made.id} but answered with an error; carrying on`);
-        fulfillmentId = made.id as string;
+        known.add(made);
+        if (index === 0) fulfillmentId = made;
+        else console.log(`[medusa-fulfillment] ${pickListId}: lines with no shipping went on their own fulfillment ${made}`);
       }
     }
+    if (!fulfillmentId) throw new Error(`No fulfillment was made for ${orderId}`);
     await rememberFulfillment(pickListId, fulfillmentId);
 
     if (!ship) {
