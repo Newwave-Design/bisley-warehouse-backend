@@ -1902,4 +1902,21 @@ ALTER TABLE pick_lists ADD COLUMN IF NOT EXISTS room_of_choice BOOLEAN NOT NULL 
 ALTER TABLE pick_lists ADD COLUMN IF NOT EXISTS white_glove BOOLEAN NOT NULL DEFAULT false;
 DROP INDEX IF EXISTS one_open_delivery_checkin;
 
+-- Which courier a carrier claim is against, and claims sent together as one batch with a spreadsheet and a private link
+ALTER TABLE return_claims ADD COLUMN IF NOT EXISTS courier VARCHAR(20);
+CREATE TABLE IF NOT EXISTS return_claim_batches (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  token VARCHAR(64) NOT NULL UNIQUE,
+  kind VARCHAR(20) NOT NULL,
+  courier VARCHAR(20),
+  status VARCHAR(20) NOT NULL DEFAULT 'open',
+  sent_to VARCHAR(400),
+  sent_at TIMESTAMP,
+  created_by VARCHAR(255),
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+ALTER TABLE return_claims ADD COLUMN IF NOT EXISTS batch_id UUID REFERENCES return_claim_batches(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_return_claims_batch ON return_claims (batch_id);
+
 `;

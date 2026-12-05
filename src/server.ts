@@ -65,6 +65,7 @@ import queriesRoutes from './api/routes/queries.js';
 import knowledgeRoutes from './api/routes/knowledge.js';
 import returnsRoutes from './api/routes/returns.js';
 import returnsDeskRoutes from './api/routes/returns-desk.js';
+import { batchFileName, batchPage, batchPhoto, batchSheet, loadBatch } from './lib/return-claim-batch.js';
 import deskCasesRoutes from './api/routes/desk-cases.js';
 import stockInRoutes from './api/routes/stock-in.js';
 import moveSessionRoutes from './api/routes/move-sessions.js';
@@ -142,6 +143,29 @@ app.all('/track/:token', async (req, res) => {
   } catch (error) {
     console.error('Tracking page failed', error instanceof Error ? error.message : 'query failed');
     res.status(500).type('text').send('Tracking is unavailable. Try again shortly.');
+  }
+});
+
+// A batch of claims for Bisley or a courier: each order with its photos, and the spreadsheet. Public and read-only: the
+// long random link is the key.
+app.get(['/claim/:token', '/claim/:token/sheet.xlsx', '/claim/:token/photo/:key'], async (req, res) => {
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex' });
+  try {
+    if (req.params.key) {
+      const photo = await batchPhoto(req.params.token, req.params.key);
+      if (!photo) return res.status(404).type('text').send('Not found');
+      return res.type(photo.type).send(photo.data);
+    }
+    const batch = await loadBatch({ token: req.params.token });
+    if (req.path.endsWith('/sheet.xlsx')) {
+      if (!batch) return res.status(404).type('text').send('Not found');
+      res.setHeader('Content-Disposition', `attachment; filename="${batchFileName(batch)}"`);
+      return res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').send(batchSheet(batch));
+    }
+    res.status(batch ? 200 : 404).type('html').send(batchPage(batch));
+  } catch (error) {
+    console.error('Claim page failed', error instanceof Error ? error.message : 'failed');
+    res.status(500).type('text').send('That did not work. Try again shortly.');
   }
 });
 

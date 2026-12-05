@@ -19,7 +19,9 @@ import { stockArrived } from './stock-in.js';
 import { returnProgress, RETURN_STEPS, type ReturnCollection } from '../../lib/return-progress.js';
 import { returnKind } from '../../lib/return-kind.js';
 import { pullDeliveryProof } from '../../lib/delivery-proof.js';
-import { claimContacts, DeskLinkError, sendClaim } from '../../lib/desk-link.js';
+import { claimContacts, DeskLinkError, sendClaim, sendClaimBatch } from '../../lib/desk-link.js';
+import { claimCourier, costTotal, reasonTag, rowStatus, CLAIM_COURIERS, REASON_TAGS } from '../../lib/return-row.js';
+import { batchEmail, batchFileName, batchLink, batchSheet, batchTarget, batchTotal, loadBatch, newBatchToken } from '../../lib/return-claim-batch.js';
 import { canRaiseClaim, evidenceChecklist, isClaimKind, isClaimStatus, isFault, isPhotoKind, suggestFault, FAULTS, PHOTO_KINDS, CLAIM_STATUSES } from '../../lib/return-fault.js';
 
 const router = express.Router();
@@ -63,7 +65,9 @@ router.get('/', async (req: AuthRequest, res: Response) => {
     ? `ra.desk_status = 'closed'`
     : tab === 'claims'
       ? `(ra.desk_status = 'claim' OR EXISTS (SELECT 1 FROM return_claims c WHERE c.return_authorization_id = ra.id AND COALESCE(c.status, 'open') NOT IN ('paid', 'rejected', 'withdrawn')))`
-      : `COALESCE(ra.desk_status, 'due_back') <> 'closed'`;
+      : tab === 'all'
+        ? `true`
+        : `COALESCE(ra.desk_status, 'due_back') <> 'closed'`;
   const rows = await query(
     `SELECT ra.*, COALESCE(json_agg(ri.*) FILTER (WHERE ri.id IS NOT NULL), '[]') AS items,
             COALESCE((
@@ -71,7 +75,7 @@ router.get('/', async (req: AuthRequest, res: Response) => {
                 FROM return_desk_photos p WHERE p.return_authorization_id = ra.id
             ), '[]') AS photos,
             COALESCE((
-              SELECT json_agg(json_build_object('id', c.id, 'kind', c.kind, 'status', COALESCE(c.status, 'open'), 'note', c.note, 'override_note', c.override_note, 'created_by', c.created_by, 'created_at', c.created_at, 'report_name', c.report_name, 'sent_to', c.sent_to, 'sent_at', c.sent_at) ORDER BY c.created_at)
+              SELECT json_agg(json_build_object('id', c.id, 'kind', c.kind, 'status', COALESCE(c.status, 'open'), 'note', c.note, 'override_note', c.override_note, 'created_by', c.created_by, 'created_at', c.created_at, 'report_name', c.report_name, 'sent_to', c.sent_to, 'sent_at', c.sent_at, 'courier', c.courier, 'batch_id', c.batch_id) ORDER BY c.created_at)
                 FROM return_claims c WHERE c.return_authorization_id = ra.id
             ), '[]') AS claims
      FROM return_authorizations ra
@@ -79,8 +83,26 @@ router.get('/', async (req: AuthRequest, res: Response) => {
      WHERE ${where}
      GROUP BY ra.id
      ORDER BY ra.created_at DESC
-     LIMIT 200`
+     LIMIT ${tab === 'all' ? 400 : 200}`
   );
+  // What we paid for each line, its title and its picture: the order line first, then the product.
+  const returnIds = rows.rows.map((row: { id: string }) => row.id);
+  const extras = returnIds.length
+    ? await query(
+        `SELECT ri.id, COALESCE(pli.unit_cost_gbp, wp.unit_cost_gbp) AS unit_cost, COALESCE(pli.item_title, wp.product_title) AS title,
+                COALESCE(wp.variant_thumbnail, wp.product_thumbnail) AS thumbnail
+           FROM return_items ri
+           JOIN return_authorizations ra ON ra.id = ri.return_authorization_id
+           LEFT JOIN LATERAL (
+             SELECT unit_cost_gbp, item_title FROM pick_list_items
+              WHERE pick_list_id = ra.pick_list_id AND product_sku = ri.product_sku AND NOT COALESCE(is_archived, false) ORDER BY line_number LIMIT 1
+           ) pli ON true
+           LEFT JOIN LATERAL (SELECT unit_cost_gbp, product_title, variant_thumbnail, product_thumbnail FROM wms_products WHERE variant_sku = ri.product_sku LIMIT 1) wp ON true
+          WHERE ri.return_authorization_id = ANY($1::uuid[])`,
+        [returnIds]
+      )
+    : { rows: [] as Record<string, unknown>[] };
+  const extraFor = new Map<string, Record<string, any>>(extras.rows.map((row: Record<string, any>) => [String(row.id), row]));
   // The courier collection booked for each return, so the screen can say where it has got to.
   const pickIds = [...new Set(rows.rows.map((row: { pick_list_id?: string }) => row.pick_list_id).filter(Boolean))];
   const bookings = pickIds.length
@@ -127,8 +149,23 @@ router.get('/', async (req: AuthRequest, res: Response) => {
     const full = row as Record<string, any>;
     const requestPhotos = (order?.request_photos as unknown[]) || [];
     const photoKinds = [...((full.photos || []) as { kind?: string }[]).map((photo) => photo.kind || 'item'), ...requestPhotos.map(() => 'item')];
+    const items: Record<string, any>[] = ((full.items || []) as Record<string, any>[]).map((item) => {
+      const extra = extraFor.get(String(item.id));
+      return { ...item, unit_cost: extra?.unit_cost ?? null, title: extra?.title ?? null, thumbnail: extra?.thumbnail ?? null };
+    });
+    const sentWith = claimCourier(order?.out_carrier as string | undefined);
+    const claims = ((full.claims || []) as Record<string, any>[]).map((claim) => (claim.kind === 'carrier' ? { ...claim, courier: claimCourier(claim.courier) || sentWith } : claim));
+    const progress = returnProgress(row as { desk_status?: string; how_back?: string; outcome?: string }, collection, today);
+    const shown = rowStatus({ ...full, items, claims }, progress.label);
     return {
       ...row,
+      items,
+      claims,
+      tag: reasonTag({ ...full, items }),
+      row_status: shown.status,
+      bucket: shown.bucket,
+      cost_total: costTotal(items),
+      sent_with: sentWith,
       collection,
       order_number: order?.pick_list_number || null,
       request_lines: order?.request_lines || [],
@@ -138,10 +175,10 @@ router.get('/', async (req: AuthRequest, res: Response) => {
       out_carrier: order?.out_carrier || null,
       evidence: evidenceChecklist({ photoKinds, reportedAt: full.damage_reported_at, tracking: full.tracking_number || (order?.out_tracking as string | undefined) || collection?.waybill, fault: full.fault }),
       kind: returnKind(row as Parameters<typeof returnKind>[0]),
-      progress: returnProgress(row as { desk_status?: string; how_back?: string; outcome?: string }, collection, today),
+      progress,
     };
   });
-  res.json({ returns, reasons: RETURN_REASONS, steps: RETURN_STEPS, faults: FAULTS, photo_kinds: PHOTO_KINDS, claim_statuses: CLAIM_STATUSES });
+  res.json({ returns, reasons: RETURN_REASONS, steps: RETURN_STEPS, faults: FAULTS, photo_kinds: PHOTO_KINDS, claim_statuses: CLAIM_STATUSES, tags: REASON_TAGS, couriers: CLAIM_COURIERS });
 });
 
 router.post('/', async (req: AuthRequest, res: Response) => {
@@ -426,6 +463,90 @@ router.post('/:id/decide', async (req: AuthRequest, res: Response) => {
   }
 });
 
+/**
+ * One tap from the scanner for one line: back in stock (the item and the bay are scanned), claim with Bisley, or claim
+ * with a courier. It receives the return if it had not been, records the claim, and moves the return on.
+ */
+router.post('/:id/mark', async (req: AuthRequest, res: Response) => {
+  const action = String(req.body?.action || '');
+  if (!['stock', 'bisley', 'courier'].includes(action)) return res.status(400).json({ error: 'Choose back in stock, claim with Bisley, or claim with courier' });
+  const courier = action === 'courier' ? claimCourier(String(req.body?.courier || '')) : null;
+  if (action === 'courier' && !courier) return res.status(400).json({ error: 'Choose the courier' });
+  const userId = toUuidOrNull(req.user?.id);
+  const email = req.user?.email || null;
+  if (action === 'stock' && !userId) return res.status(400).json({ error: 'A real user login is required to put stock back' });
+  const client = await getPool().connect();
+  try {
+    await client.query('BEGIN');
+    const fail = async (status: number, error: string) => { await client.query('ROLLBACK'); return res.status(status).json({ error }); };
+    const ra = (await client.query(`SELECT * FROM return_authorizations WHERE id = $1 FOR UPDATE`, [req.params.id])).rows[0];
+    if (!ra) return await fail(404, 'Return not found');
+    if (ra.desk_status === 'closed') return await fail(400, 'This return is closed');
+    const item = (await client.query(`SELECT * FROM return_items WHERE id = $1 AND return_authorization_id = $2 FOR UPDATE`, [req.body?.item_id, req.params.id])).rows[0];
+    if (!item) return await fail(404, 'Item not found');
+    if (item.decision) return await fail(409, 'That item already has a decision');
+    const left = unitsToDecide(item);
+    if (left <= 0) return await fail(409, 'Every unit of that item is already back in stock');
+    if (action === 'stock') {
+      if (!(await scannedCodeIsItem(req.body?.item_code, item.product_sku))) return await fail(400, `Scan the item. That code is not ${item.product_sku}`);
+      const bay = String(req.body?.bay || '').trim();
+      const location = (await client.query(`SELECT id FROM warehouse_locations WHERE location_code = $1`, [bay])).rows[0];
+      if (!bay || !location) return await fail(400, 'Scan the bay it is going into');
+      await client.query(
+        `INSERT INTO warehouse_inventory (location_id, product_sku, quantity, liability_status, created_at, updated_at)
+         VALUES ($1,$2,$3,'OVARA', NOW(), NOW())
+         ON CONFLICT (location_id, product_sku, COALESCE(colour_code, '')) DO UPDATE SET quantity = warehouse_inventory.quantity + $3, liability_status = 'OVARA', updated_at = NOW()`,
+        [location.id, item.product_sku, left]
+      );
+      await client.query(
+        `INSERT INTO warehouse_movements (movement_type, location_id, product_sku, quantity, notes, performed_by)
+         VALUES ('return_scan', $1, $2, $3, $4, $5)`,
+        [location.id, item.product_sku, left, `Unopened return ${req.params.id}`, userId]
+      );
+      await client.query(
+        `UPDATE return_items
+            SET item_condition = 'Unopened', item_scanned = true, bay_scanned = $2, unopened_confirmed = true, stock_scanned_at = NOW(),
+                quantity_received = COALESCE(quantity_received, 0) + $3, status = 'APPROVED', updated_at = NOW()
+          WHERE id = $1`,
+        [item.id, bay, left]
+      );
+    } else {
+      await client.query(`UPDATE return_items SET item_condition = COALESCE(item_condition, 'Damaged'), updated_at = NOW() WHERE id = $1`, [item.id]);
+      await decideLine(client, ra, item, action === 'courier' ? 'carrier_claim' : 'bisley_claim', userId, email);
+      if (courier) {
+        await client.query(
+          `UPDATE return_claims SET courier = $2, updated_at = NOW()
+            WHERE return_authorization_id = $1 AND kind = 'carrier' AND batch_id IS NULL AND COALESCE(status, 'open') = 'open'`,
+          [ra.id, courier]
+        );
+      }
+      // Marking the claim is the call on who is at fault, unless an admin has already made it.
+      if (!ra.fault || ra.fault === 'unknown') {
+        await client.query(`UPDATE return_authorizations SET fault = $2, fault_by = $3, fault_at = NOW() WHERE id = $1`, [ra.id, action === 'courier' ? 'courier' : 'manufacturing', email]);
+      }
+    }
+    const all = (await client.query(`SELECT * FROM return_items WHERE return_authorization_id = $1 ORDER BY created_at, id`, [req.params.id])).rows;
+    const untouched = all.some((line: any) => !line.item_condition && !line.decision && unitsToDecide(line) > 0);
+    const next = untouched ? 'to_inspect' : deskAfterDecisions(all, !!ra.refunded_at);
+    await client.query(
+      `UPDATE return_authorizations
+          SET desk_status = $2, status = CASE WHEN status = 'AUTHORIZED' THEN 'RECEIVED' ELSE status END, received_at = COALESCE(received_at, NOW()),
+              redeem_to_warehouse = redeem_to_warehouse OR $3, decision = COALESCE($4, decision), updated_at = NOW()
+        WHERE id = $1`,
+      [req.params.id, next, action === 'stock', action === 'stock' ? null : action === 'courier' ? 'carrier_claim' : 'bisley_claim']
+    );
+    await client.query('COMMIT');
+    if (action === 'stock') void stockArrived([item.product_sku]);
+    res.json({ action, desk_status: next, stock: action === 'stock' ? left : 0, courier });
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    console.error('Return mark failed:', error instanceof Error ? error.message : error);
+    res.status(500).json({ error: 'That was not saved. Nothing was changed, so it is safe to try again.' });
+  } finally {
+    client.release();
+  }
+});
+
 /** Spares and seconds kept apart from the pick bays, with the return they came from. */
 router.get('/held', async (_req: AuthRequest, res: Response) => {
   const rows = await query(
@@ -549,11 +670,122 @@ router.post('/:id/claims', async (req: AuthRequest, res: Response) => {
   if (open.rows[0]) return res.status(409).json({ error: `A ${kind === 'carrier' ? 'carrier' : 'Bisley'} claim is already on this case.` });
   const note = String(req.body?.note || '').trim().slice(0, 1000) || null;
   const saved = await query(
-    `INSERT INTO return_claims (return_authorization_id, kind, note, status, created_by, override_note, updated_at)
-     VALUES ($1, $2, $3, 'open', $4, $5, NOW()) RETURNING *`,
-    [ra.id, kind, note, req.user?.email || null, override || null]
+    `INSERT INTO return_claims (return_authorization_id, kind, note, status, created_by, override_note, updated_at, courier)
+     VALUES ($1, $2, $3, 'open', $4, $5, NOW(), $6) RETURNING *`,
+    [ra.id, kind, note, req.user?.email || null, override || null, kind === 'carrier' ? claimCourier(String(req.body?.courier || '')) : null]
   );
   res.status(201).json({ claim: saved.rows[0] });
+});
+
+/** Which courier a carrier claim is against. Not once it has gone out in a batch. */
+router.post('/claims/:id/courier', async (req: AuthRequest, res: Response) => {
+  if (!(await admin(req))) return res.status(403).json({ error: 'An admin updates a claim' });
+  const courier = claimCourier(String(req.body?.courier || ''));
+  if (!courier) return res.status(400).json({ error: 'Choose the courier' });
+  const done = await query(`UPDATE return_claims SET courier = $2, updated_at = NOW() WHERE id = $1 AND kind = 'carrier' AND batch_id IS NULL RETURNING id`, [req.params.id, courier]);
+  if (!done.rows[0]) return res.status(409).json({ error: 'That claim is not a courier claim, or it has already been put in a batch' });
+  res.json({ courier });
+});
+
+/** Claims put together to send as one: who they are against, how many, the total cost and the link. */
+router.get('/claim-batches', async (_req: AuthRequest, res: Response) => {
+  const rows = await query(
+    `SELECT b.*, (SELECT COUNT(*)::int FROM return_claims c WHERE c.batch_id = b.id) AS claims,
+            COALESCE((SELECT json_agg(DISTINCT COALESCE(pl.pick_list_number, ra.rma_number))
+                        FROM return_claims c JOIN return_authorizations ra ON ra.id = c.return_authorization_id
+                        LEFT JOIN pick_lists pl ON pl.id = ra.pick_list_id WHERE c.batch_id = b.id), '[]'::json) AS orders
+       FROM return_claim_batches b ORDER BY b.created_at DESC LIMIT 100`
+  );
+  res.json({ batches: rows.rows.map((row: Record<string, any>) => ({ id: row.id, kind: row.kind, courier: row.courier, target: batchTarget(row as { kind: string; courier?: string }), status: row.status, sent_to: row.sent_to, sent_at: row.sent_at, created_at: row.created_at, created_by: row.created_by, claims: row.claims, orders: row.orders, link: batchLink(String(row.token)) })) });
+});
+
+/** Put claims against the same party into one batch. Nothing is sent: the batch gets its link and spreadsheet. */
+router.post('/claim-batches', async (req: AuthRequest, res: Response) => {
+  if (!(await admin(req))) return res.status(403).json({ error: 'An admin sends claims' });
+  const ids = [...new Set((Array.isArray(req.body?.claim_ids) ? req.body.claim_ids : []).map((id: unknown) => toUuidOrNull(String(id))).filter(Boolean))] as string[];
+  if (!ids.length) return res.status(400).json({ error: 'Tick at least one claim' });
+  if (ids.length > 40) return res.status(400).json({ error: 'Send 40 claims at most together' });
+  const found = await query(
+    `SELECT c.id, c.kind, c.courier, c.batch_id, COALESCE(c.status, 'open') AS status, pl.carrier AS out_carrier
+       FROM return_claims c JOIN return_authorizations ra ON ra.id = c.return_authorization_id LEFT JOIN pick_lists pl ON pl.id = ra.pick_list_id
+      WHERE c.id = ANY($1::uuid[])`,
+    [ids]
+  );
+  if (found.rows.length !== ids.length) return res.status(404).json({ error: 'A claim was not found. Refresh and try again.' });
+  if (found.rows.some((row: any) => row.batch_id)) return res.status(409).json({ error: 'One of those claims is already in a batch' });
+  if (found.rows.some((row: any) => ['paid', 'rejected', 'withdrawn'].includes(row.status))) return res.status(409).json({ error: 'One of those claims is already finished' });
+  const targets = new Set(found.rows.map((row: any) => (row.kind === 'carrier' ? `carrier:${claimCourier(row.courier) || claimCourier(row.out_carrier) || ''}` : 'bisley')));
+  if (targets.size !== 1) return res.status(400).json({ error: 'Those claims are against different parties. Send each courier and Bisley their own.' });
+  const [kind, courier] = String([...targets][0]).split(':');
+  if (kind === 'carrier' && !courier) return res.status(400).json({ error: 'Choose the courier on each claim first' });
+  const client = await getPool().connect();
+  try {
+    await client.query('BEGIN');
+    const batch = (await client.query(
+      `INSERT INTO return_claim_batches (token, kind, courier, created_by) VALUES ($1,$2,$3,$4) RETURNING id, token`,
+      [newBatchToken(), kind, courier || null, req.user?.email || null]
+    )).rows[0];
+    const linked = await client.query(
+      `UPDATE return_claims SET batch_id = $2, courier = CASE WHEN kind = 'carrier' THEN $3 ELSE courier END, updated_at = NOW() WHERE id = ANY($1::uuid[]) AND batch_id IS NULL`,
+      [ids, batch.id, courier || null]
+    );
+    if (linked.rowCount !== ids.length) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'One of those claims is already in a batch' }); }
+    await client.query('COMMIT');
+    const data = await loadBatch({ id: batch.id });
+    res.status(201).json({ id: batch.id, link: batchLink(String(batch.token)), target: batchTarget({ kind, courier }), claims: ids.length, total: data ? batchTotal(data.cases) : 0 });
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    console.error('Claim batch failed:', error instanceof Error ? error.message : error);
+    res.status(500).json({ error: 'The batch was not made. Nothing was changed.' });
+  } finally {
+    client.release();
+  }
+});
+
+/** Email a batch from the orders mailbox with its spreadsheet and link, and mark its claims sent. */
+router.post('/claim-batches/:id/send', async (req: AuthRequest, res: Response) => {
+  if (!(await admin(req))) return res.status(403).json({ error: 'An admin sends claims' });
+  const to = String(req.body?.to || '').trim();
+  if (!to) return res.status(400).json({ error: 'Choose who the claim goes to' });
+  const data = await loadBatch({ id: req.params.id });
+  if (!data) return res.status(404).json({ error: 'Batch not found' });
+  if (!data.cases.length) return res.status(400).json({ error: 'This batch has no claims' });
+  try {
+    const mail = batchEmail(data, String(req.body?.message || '').slice(0, 4000));
+    const sent = await sendClaimBatch({ to, subject: mail.subject, body: mail.body, sheet: { name: batchFileName(data), data: batchSheet(data) } });
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    await query(`UPDATE return_claim_batches SET status = CASE WHEN status = 'open' THEN 'sent' ELSE status END, sent_to = $2, sent_at = NOW(), updated_at = NOW() WHERE id = $1`, [data.id, sent.to.join(', ')]);
+    await query(
+      `UPDATE return_claims
+          SET status = CASE WHEN COALESCE(status, 'open') = 'open' THEN 'sent' ELSE status END, sent_to = $2, sent_at = NOW(), updated_at = NOW(),
+              note = left(COALESCE(note || E'\\n', '') || $3, 2000)
+        WHERE batch_id = $1`,
+      [data.id, sent.to.join(', '), `Emailed to ${sent.to.join(', ')} on ${stamp} UTC by ${req.user?.email || 'the warehouse'} with ${data.cases.length} claim${data.cases.length === 1 ? '' : 's'}.`]
+    );
+    res.json({ to: sent.to, sheet: sent.sheet, claims: data.cases.length, link: batchLink(data.token) });
+  } catch (error) {
+    const status = error instanceof DeskLinkError ? error.status : 502;
+    res.status(status).json({ error: error instanceof Error ? error.message : 'The claims were not sent' });
+  }
+});
+
+/** Move a batch and every claim in it on: sent, accepted, rejected, paid or withdrawn. */
+router.post('/claim-batches/:id/status', async (req: AuthRequest, res: Response) => {
+  if (!(await admin(req))) return res.status(403).json({ error: 'An admin updates a claim' });
+  const status = String(req.body?.status || '');
+  if (!isClaimStatus(status)) return res.status(400).json({ error: 'Choose open, sent, accepted, rejected, paid or withdrawn' });
+  const done = await query(`UPDATE return_claim_batches SET status = $2, updated_at = NOW() WHERE id = $1 RETURNING id`, [req.params.id, status]);
+  if (!done.rows[0]) return res.status(404).json({ error: 'Batch not found' });
+  await query(`UPDATE return_claims SET status = $2, updated_at = NOW() WHERE batch_id = $1`, [req.params.id, status]);
+  res.json({ status });
+});
+
+/** Undo a batch that has not been sent: its claims go back to the list and the link stops working. */
+router.delete('/claim-batches/:id', async (req: AuthRequest, res: Response) => {
+  if (!(await admin(req))) return res.status(403).json({ error: 'An admin updates a claim' });
+  const done = await query(`DELETE FROM return_claim_batches WHERE id = $1 AND sent_at IS NULL RETURNING id`, [req.params.id]);
+  if (!done.rows[0]) return res.status(409).json({ error: 'That batch has been sent, so it stays' });
+  res.json({ removed: true });
 });
 
 /** Who a claim can be emailed to: the contacts saved on the customer desk, with Sue at Bisley marked. */

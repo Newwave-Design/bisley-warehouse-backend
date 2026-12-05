@@ -46,6 +46,22 @@ export function claimEmail(pack: { kind: 'bisley' | 'carrier'; rma: string; orde
   return { subject: subject.slice(0, 250), body: `${opening}\n\n${pack.text}` };
 }
 
+/** Email a batch of claims with its spreadsheet. An older customer desk sends the email without the attachment and says so. */
+export async function sendClaimBatch(mail: { to: string; subject: string; body: string; sheet: { name: string; data: Buffer } }): Promise<{ to: string[]; sheet: boolean }> {
+  const { base, token } = desk();
+  const response = await fetch(`${base}/api/warehouse/claim-mail`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      to: mail.to, subject: mail.subject, body: mail.body, photos: [],
+      sheet: { name: mail.sheet.name, content_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data_base64: mail.sheet.data.toString('base64') },
+    }),
+    signal: AbortSignal.timeout(90_000),
+  });
+  const data = await readJson(response);
+  return { to: (data.to as string[]) || [], sheet: data.sheet === true };
+}
+
 export async function sendClaim(claimId: string, to: string, message: string): Promise<{ to: string[]; photos: number; photosLeftOut: number }> {
   const pack = await buildClaimPack(claimId);
   if (!pack) throw new DeskLinkError(404, 'Claim not found');
